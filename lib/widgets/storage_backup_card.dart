@@ -9,13 +9,12 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../core/api/api_client.dart';
 import '../core/api/endpoints.dart';
 import 'package:http/http.dart' as http;
-import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import '../core/config/app_config.dart';
+import '../core/utils/file_download_helper.dart';
 
 class StorageBackupCard extends StatefulWidget {
   final bool compact;
@@ -987,15 +986,7 @@ class _ManageBackupsDialogState extends State<_ManageBackupsDialog> {
   }
 
   Future<void> _downloadFile(String downloadPath) async {
-    final serverBase = AppConfig.baseUrl.replaceAll(RegExp(r'/+$'), '');
-    final cleanPath = downloadPath.startsWith('/') ? downloadPath : '/$downloadPath';
-    final token = await TokenStorage.read();
-
-    final separator = cleanPath.contains('?') ? '&' : '?';
-    final tokenParam = (token != null && token.isNotEmpty && !cleanPath.contains('token='))
-        ? '${separator}token=${Uri.encodeComponent(token)}'
-        : '';
-    final fullUrl = '$serverBase$cleanPath$tokenParam';
+    if (downloadPath.isEmpty) return;
 
     setState(() {
       _isActionInProgress = true;
@@ -1003,56 +994,33 @@ class _ManageBackupsDialogState extends State<_ManageBackupsDialog> {
     });
 
     try {
-      if (!kIsWeb) {
-        final uri = Uri.parse(fullUrl);
-        final headers = <String, String>{};
-        if (token != null && token.isNotEmpty) {
-          headers['Authorization'] = 'Bearer $token';
-        }
-
-        final response = await http.get(uri, headers: headers);
-        if (response.statusCode == 200 && response.bodyBytes.isNotEmpty) {
-          Directory? targetDir;
-          try {
-            targetDir = await getDownloadsDirectory();
-          } catch (_) {}
-          targetDir ??= await getApplicationDocumentsDirectory();
-
-          String filename = 'backup_${DateTime.now().millisecondsSinceEpoch}.fambak';
-          final uriLast = uri.pathSegments.isNotEmpty ? uri.pathSegments.last : '';
-          if (uriLast.isNotEmpty &&
-              (uriLast.endsWith('.fambak') ||
-                  uriLast.endsWith('.posbak') ||
-                  uriLast.endsWith('.enc') ||
-                  uriLast.endsWith('.zip'))) {
-            filename = Uri.decodeComponent(uriLast);
-          }
-
-          final saveFile = File(p.join(targetDir.path, filename));
-          await saveFile.writeAsBytes(response.bodyBytes);
-
-          if (!mounted) return;
-          _showDialogMessage('✓ Saved to Downloads: ${saveFile.path}', type: 'SUCCESS');
-          return;
-        }
+      final serverBase = AppConfig.baseUrl.replaceAll(RegExp(r'/+$'), '');
+      final cleanPath = downloadPath.startsWith('/') ? downloadPath : '/$downloadPath';
+      final uri = Uri.parse('$serverBase$cleanPath');
+      final token = await TokenStorage.read();
+      final response = await http.get(uri, headers: {
+        if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+      });
+      if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+        final message = response.statusCode == 404
+            ? 'Backup archive is unavailable or access was denied.'
+            : 'The server did not return an archive (HTTP ${response.statusCode}).';
+        throw Exception(message);
       }
 
-      final uri = Uri.parse(fullUrl);
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
-      } else {
-        if (!mounted) return;
-        _showDialogMessage('Could not open download link: $fullUrl', type: 'ERROR');
-      }
+      final filename = p.windows.basename(uri.pathSegments.last);
+      final savedPath = await saveOrDownloadBinaryFile(
+        filename: filename,
+        bytes: response.bodyBytes,
+      );
+      if (savedPath == null) throw Exception('Could not save the backup archive.');
+      if (!mounted) return;
+      _showDialogMessage(
+        kIsWeb ? 'Download started: $filename' : 'Saved backup to $savedPath',
+        type: 'SUCCESS',
+      );
     } catch (e) {
-      try {
-        final uri = Uri.parse(fullUrl);
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
-      } catch (_) {
-        if (mounted) {
-          _showDialogMessage('Download failed: $e', type: 'ERROR');
-        }
-      }
+      if (mounted) _showDialogMessage('Download failed: $e', type: 'ERROR');
     } finally {
       if (mounted) {
         setState(() {

@@ -27,6 +27,7 @@ Name: "backend"; Description: "Local Backend Server Services"; Types: server
 
 [Files]
 ; UI Files (Installed on both Server and Client)
+Source: "server_config.default.json"; DestDir: "{app}"; DestName: "server_config.json"; Flags: onlyifdoesntexist uninsneveruninstall; Permissions: users-modify; Components: ui
 Source: "D:\inventorynew\RetailSale new\RetailSale\build\windows\x64\runner\Release\*"; DestDir: "{app}"; Excludes: "server_config.json,server_port.txt"; Flags: ignoreversion recursesubdirs createallsubdirs; Components: ui
 Source: "D:\inventorynew\RetailSale new\RetailSale\windows\runner\resources\app_icon.ico"; DestDir: "{app}\resources"; Flags: ignoreversion; Components: ui
 Source: "D:\inventorynew\RetailSale new\RetailSale\installer\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall

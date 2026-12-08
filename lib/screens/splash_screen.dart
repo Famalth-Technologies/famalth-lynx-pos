@@ -9,6 +9,7 @@ import '../core/api/api_client.dart';
 import '../core/api/endpoints.dart';
 import '../utils/branding_storage.dart';
 import '../core/auth/token_storage.dart';
+import '../core/auth/session_guard.dart';
 import '../core/config/app_brand.dart';
 import '../core/config/app_config.dart';
 import '../core/config/server_check.dart';
@@ -103,10 +104,16 @@ class _SplashScreenState extends State<SplashScreen> {
   }
 
   Future<void> _runBootSequence() async {
-    bool hasConfig = await AppConfig.configExists();
+    final hasConfig = await AppConfig.configExists();
     if (!hasConfig) {
+      final isWindows = !kIsWeb && Platform.isWindows;
+      if (isWindows) {
+        await SessionGuard.clearForConfigurationRecovery();
+      }
       if (!mounted) return;
-      _navigate(const ServerConfigScreen());
+      _navigate(ServerConfigScreen(
+        nextScreen: isWindows ? const SplashScreen() : null,
+      ));
       return;
     }
 

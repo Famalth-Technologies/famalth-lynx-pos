@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class AppConfig {
+  static const defaultCloudUrl = 'https://lynx.famalth.com';
   static String baseUrl = 'http://127.0.0.1:3000';
   static List<String> outlets = [];
   static bool isMobileBilling = false;
@@ -21,6 +22,14 @@ class AppConfig {
         isMobileBilling = true;
         final directory = await getApplicationDocumentsDirectory();
         _configPath = p.join(directory.path, 'server_config.json');
+      } else if (Platform.isWindows) {
+        _configPath = p.join(p.dirname(Platform.resolvedExecutable), 'server_config.json');
+        if (!await File(_configPath).exists()) {
+          final support = await getApplicationSupportDirectory();
+          final fallback = p.join(support.path, 'server_config.json');
+          if (await File(fallback).exists()) _configPath = fallback;
+          baseUrl = defaultCloudUrl;
+        }
       } else {
         _configPath = p.join(Directory.current.path, 'server_config.json');
       }
@@ -120,8 +129,18 @@ class AppConfig {
         return;
       }
 
+      final config = jsonEncode({'baseUrl': cleanUrl, 'outlets': cleanOutlets});
       final file = File(_configPath);
-      await file.writeAsString(jsonEncode({'baseUrl': cleanUrl, 'outlets': cleanOutlets}));
+      try {
+        await file.writeAsString(config);
+      } on FileSystemException {
+        if (!Platform.isWindows || await file.exists()) rethrow;
+        final support = await getApplicationSupportDirectory();
+        await support.create(recursive: true);
+        final fallback = p.join(support.path, 'server_config.json');
+        await File(fallback).writeAsString(config);
+        _configPath = fallback;
+      }
 
       // If running on a local workstation (not a remote/cloud server), also keep server_port.txt synchronized
       if (isLocalServer) {

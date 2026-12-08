@@ -663,19 +663,18 @@ export class BackupManagementController {
    */
   public static async sendDisasterRecoveryEmail(options: {
     activeDb: any;
-    filePath: string;
     filename: string;
     recipientEmail: string;
     outletCode: string;
     outletId: number;
     req: Request;
     scope?: string;
-  }): Promise<{ success: boolean; message: string; downloadUrl: string; expiresAt: string; checksum: string }> {
-    const { activeDb, filePath, filename, recipientEmail, outletCode, outletId, req } = options;
-    const stat = await fsPromises.stat(filePath);
-    const fileBuffer = await fsPromises.readFile(filePath);
+  } & ({ filePath: string } | { fileBuffer: Buffer })): Promise<{ success: boolean; message: string; downloadUrl: string; expiresAt: string; checksum: string }> {
+    const { activeDb, filename, recipientEmail, outletCode, outletId, req } = options;
+    const filePath = 'filePath' in options ? options.filePath : undefined;
+    const fileBuffer = 'fileBuffer' in options ? options.fileBuffer : await fsPromises.readFile(options.filePath);
     const checksum = crypto.createHash('sha256').update(fileBuffer).digest('hex');
-    const sizePretty = formatBytes(stat.size);
+    const sizePretty = formatBytes(fileBuffer.length);
 
     let scope = options.scope || 'OUTLET';
     let totalRecords = 0;
@@ -696,7 +695,7 @@ export class BackupManagementController {
         filename: path.basename(filename),
         outletCode,
         scope,
-        sizeBytes: stat.size,
+        sizeBytes: fileBuffer.length,
         checksum,
       },
       { expiresIn: '7d' }
@@ -710,14 +709,16 @@ export class BackupManagementController {
 
     try {
       const { isS3Configured, uploadBackupToS3 } = require('../../modules/s3BackupService');
-      if (isS3Configured()) {
+      if (filePath && isS3Configured()) {
         offsiteS3Status = await uploadBackupToS3(filePath, path.basename(filename));
       }
     } catch (_) {}
 
     try {
       const { uploadFambakToDrive } = require('../../modules/driveService');
-      offsiteDriveStatus = await uploadFambakToDrive(filePath, path.basename(filename), outletCode);
+      if (filePath) {
+        offsiteDriveStatus = await uploadFambakToDrive(filePath, path.basename(filename), outletCode);
+      }
     } catch (_) {}
 
     const htmlContent = `
@@ -845,7 +846,7 @@ export class BackupManagementController {
       const userRole = String(req.user?.role || '').toUpperCase();
       const isSuperAdmin = userRole === 'SUPER_ADMIN' || userRole === 'ENTERPRISE_ADMIN';
       const outletCode = String(
-        req.body?.outletCode ||
+        (isSuperAdmin ? req.body?.outletCode : undefined) ||
         (req as any).outlet_code ||
         req.user?.outlet_code ||
         req.outlet?.outlet_code ||
@@ -871,13 +872,16 @@ export class BackupManagementController {
       }
 
       const filePath = TenantBackupService.resolveBackupFilePath(filename, outletCode, isSuperAdmin);
-      if (!filePath || !fs.existsSync(filePath)) {
-        return res.status(404).json({ success: false, message: 'Backup archive file not found on server.' });
+      const fileBuffer = filePath
+        ? null
+        : await TenantBackupService.readBackupBuffer(activeDb, filename, outletCode, isSuperAdmin);
+      if (!filePath && !fileBuffer?.length) {
+        return res.status(404).json({ success: false, message: 'Backup archive is unavailable or access was denied.' });
       }
 
       const emailResult = await BackupManagementController.sendDisasterRecoveryEmail({
         activeDb,
-        filePath,
+        ...(filePath ? { filePath } : { fileBuffer: fileBuffer! }),
         filename,
         recipientEmail,
         outletCode,
@@ -942,25 +946,27 @@ export class BackupManagementController {
 
       const filename = path.basename(String(payload.filename));
       const filePath = TenantBackupService.resolveBackupFilePath(filename, payload.outletCode, true);
+      const fileBuffer = filePath ? null : await TenantBackupService.readBackupBuffer(
+        (req as any).propertyDb, filename, payload.outletCode, true
+      );
 
-      if (!filePath || !fs.existsSync(filePath)) {
+      if (!filePath && (!fileBuffer?.length ||
+          crypto.createHash('sha256').update(fileBuffer).digest('hex') !== payload.checksum)) {
         return res.status(404).send(`
           <div style="font-family: sans-serif; padding: 40px; text-align: center;">
             <h2 style="color: #dc2626;">Backup Archive Not Found</h2>
-            <p style="color: #4b5563;">The requested backup file (<code>${filename}</code>) is no longer available on this server's storage disk.</p>
+            <p style="color: #4b5563;">The requested backup archive is unavailable or has changed since the link was issued.</p>
           </div>
         `);
       }
 
-      const stat = await fsPromises.stat(filePath);
-
+      const size = filePath ? (await fsPromises.stat(filePath)).size : fileBuffer!.length;
       res.setHeader('Content-Type', 'application/octet-stream');
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-      res.setHeader('Content-Length', stat.size);
+      res.setHeader('Content-Length', size);
       res.setHeader('X-Disaster-Recovery-Scope', payload.scope || 'ALL');
 
-      const readStream = fs.createReadStream(filePath);
-      return readStream.pipe(res);
+      return filePath ? fs.createReadStream(filePath).pipe(res) : res.send(fileBuffer);
     } catch (err: any) {
       console.error('downloadViaEmailToken error:', err);
       return res.status(500).send(`

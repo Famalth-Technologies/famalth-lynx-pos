@@ -3,7 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.authMiddleware = void 0;
 const jwt = require('../utils/jwt.util');
 const { contextStorage } = require('../utils/context');
-const authMiddleware = async (req, res, next) => {
+const authMiddleware = async (req, res, next, requireStaffSession = false) => {
     try {
         const token = req.headers.authorization?.split(' ')[1] || req.query?.token;
         if (!token) {
@@ -16,7 +16,7 @@ const authMiddleware = async (req, res, next) => {
                 (req.body && req.body.outlet_id) ||
                 req.headers['x-outlet-code'] ||
                 req.headers['x-outlet-id'];
-            if (rawOutlet && req.propertyDb) {
+            if (!requireStaffSession && rawOutlet && req.propertyDb) {
                 try {
                     let outlet = await req.propertyDb.models.outlets.findOne({
                         where: { outlet_code: rawOutlet }
@@ -73,6 +73,10 @@ const authMiddleware = async (req, res, next) => {
         // - Portal & Control Plane tokens (Employee, Driver, Customer, Supplier, Rider, Control Plane Staff) do NOT live in `users` table.
         // - Regular POS/Admin/Staff tokens MUST exist and be active in `users`.
         const tokenRole = String(data.role || '').toUpperCase();
+        if (requireStaffSession && (data.customer_id || data.driver_id || data.supplier_id || data.rider_id ||
+            ['CUSTOMER', 'DRIVER', 'SUPPLIER', 'RIDER'].includes(tokenRole))) {
+            return res.status(403).json({ success: false, message: 'A staff login is required.' });
+        }
         const isControlPlaneToken = Boolean(data.is_control_plane === true && data.staff_id);
         const isPortalNonUserToken = Boolean(isControlPlaneToken ||
             data.employee_id ||

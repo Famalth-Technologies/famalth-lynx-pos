@@ -1,3 +1,4 @@
+import { diningOrderNetworkError } from '../../utils/diningNetwork';
 import { loadCurrency, currencyFromSettings } from '../../utils/currency';
 import { Request, Response } from 'express';
 import { Op } from 'sequelize';
@@ -599,7 +600,6 @@ export const getTableDiningInfo = async (req: Request, res: Response) => {
                     tax_mode: billingTaxMode,
                     logo_url: branding ? (branding.logo_path || branding.home_bg_image_path || '') : '',
                     wifi_ssid: propInfo?.wifi_ssid || '',
-                    wifi_password: propInfo?.wifi_password || '',
                     enable_payment_gateway: enablePaymentGateway,
                     payment_gateway_provider: paymentGatewayProvider,
                     merchant_upi_id: merchantUpiId,
@@ -884,6 +884,27 @@ export const placeCustomerDiningOrder = async (req: Request, res: Response) => {
             throw new Error('Order items list cannot be empty');
         }
 
+        // Authorize the network against the outlet that owns the table.
+        let table = await (req as any).propertyDb.models.restaurant_tables.findOne({
+            where: { id: table_id, outlet_id },
+            transaction: t
+        });
+        if (!table) {
+            table = await (req as any).propertyDb.models.restaurant_tables.findByPk(table_id, { transaction: t });
+            if (table) outlet_id = table.outlet_id;
+        }
+        if (!table) throw new Error('Table not found');
+
+        const networkError = diningOrderNetworkError(req, table.outlet_id);
+        if (networkError) {
+            await t.rollback();
+            return res.status(403).json({
+                success: false,
+                code: 'DINING_NETWORK_REQUIRED',
+                message: networkError
+            });
+        }
+
         // Validate stock availability
         let allowNegativeStock = false;
         if ((req as any).propertyDb.models.system_settings) {
@@ -960,17 +981,6 @@ export const placeCustomerDiningOrder = async (req: Request, res: Response) => {
                 }
             }
         }
-
-        // 1. Fetch Table
-        let table = await (req as any).propertyDb.models.restaurant_tables.findOne({
-            where: { id: table_id, outlet_id },
-            transaction: t
-        });
-        if (!table) {
-            table = await (req as any).propertyDb.models.restaurant_tables.findByPk(table_id, { transaction: t });
-            if (table) outlet_id = table.outlet_id;
-        }
-        if (!table) throw new Error('Table not found');
 
         // 2. Auto-Assign Waiter if not already assigned
         let assignedWaiterId = table.current_waiter_id;

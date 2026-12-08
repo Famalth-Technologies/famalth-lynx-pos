@@ -1067,7 +1067,9 @@ class _ServerConfigScreenState extends State<ServerConfigScreen>
                   : Text(
                       _outletCodeCtrl.text.trim().isNotEmpty
                           ? "Verify & Connect Outlet"
-                          : "Save & Register New Store",
+                          : widget.nextScreen is SplashScreen
+                              ? "Save & Continue"
+                              : "Save & Register New Store",
                       style: const TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.bold,
