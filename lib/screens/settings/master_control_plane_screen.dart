@@ -654,6 +654,10 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
   Map<String, dynamic>? _enterpriseStorage;
   List<dynamic> _outletStorageList = [];
   bool _isLoadingStorage = false;
+  bool _isCreatingSystemBackup = false;
+  bool _isRestoringSystem = false;
+  bool _isSavingMaintenance = false;
+  final Set<int> _outletBackupsInProgress = {};
 
   // Continuous Scrolling & Enterprise Pagination (10 by 10)
   int _clientVisibleCount = 10;
@@ -1029,18 +1033,19 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
   }
 
   Future<void> _fetchEnterpriseStorage({bool silent = false}) async {
-    if (!silent && mounted) setState(() => _isLoadingStorage = true);
+    if (!mounted || (!silent && _isLoadingStorage)) return;
+    if (!silent) setState(() => _isLoadingStorage = true);
     try {
       final res = await ApiClient.get('/api/backup/enterprise-storage', silent: silent);
       if (res != null && res['success'] == true && mounted) {
         setState(() {
           _enterpriseStorage = res['data']?['systemStorage'] as Map<String, dynamic>?;
           _outletStorageList = res['data']?['outletStorageList'] as List<dynamic>? ?? [];
-          _isLoadingStorage = false;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _isLoadingStorage = false);
+    } finally {
+      if (!silent && mounted) setState(() => _isLoadingStorage = false);
     }
   }
 
@@ -1156,6 +1161,8 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
   }
 
   Future<void> _triggerOutletBackup(int outletId, String outletCode, String outletName) async {
+    if (_outletBackupsInProgress.contains(outletId)) return;
+    setState(() => _outletBackupsInProgress.add(outletId));
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('Generating isolated .posbak backup for $outletName ($outletCode)...'),
@@ -1183,7 +1190,7 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
           ),
         );
         if (downloadUrl.isNotEmpty) {
-          _downloadBackupFile(downloadUrl, filename);
+          await _downloadBackupFile(downloadUrl, filename);
         }
         _fetchEnterpriseStorage(silent: true);
       } else {
@@ -1197,6 +1204,8 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Backup error: $e'), backgroundColor: Colors.red),
       );
+    } finally {
+      if (mounted) setState(() => _outletBackupsInProgress.remove(outletId));
     }
   }
 
@@ -1473,6 +1482,8 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
                 foregroundColor: Colors.white,
               ),
               onPressed: () async {
+                if (_isSavingMaintenance) return;
+                setState(() => _isSavingMaintenance = true);
                 Navigator.pop(ctx);
                 try {
                   // Save emergency maintenance with dual-route fallback
@@ -1523,12 +1534,14 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
                         backgroundColor: active ? Colors.red.shade700 : Colors.green.shade700,
                       ),
                     );
-                    _fetchMaintenanceStatus();
+                    await _fetchMaintenanceStatus();
                   }
                 } catch (e) {
                   if (mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Error: $e'), backgroundColor: Colors.red));
                   }
+                } finally {
+                  if (mounted) setState(() => _isSavingMaintenance = false);
                 }
               },
               child: Text(active ? 'Save & Stop All Outlets' : 'Save Maintenance Settings'),
@@ -1947,6 +1960,8 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
   }
 
   Future<void> _triggerSystemBackup() async {
+    if (_isCreatingSystemBackup || _isRestoringSystem) return;
+    setState(() => _isCreatingSystemBackup = true);
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Preparing complete enterprise system backup archive (.ZIP with database & media)...'),
@@ -1974,7 +1989,7 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
             ),
           ),
         );
-        _downloadBackupFile(downloadUrl, filename);
+        await _downloadBackupFile(downloadUrl, filename);
         _fetchEnterpriseStorage(silent: true);
       } else {
         if (!mounted) return;
@@ -1987,10 +2002,14 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('System backup error: $e'), backgroundColor: Colors.red),
       );
+    } finally {
+      if (mounted) setState(() => _isCreatingSystemBackup = false);
     }
   }
 
   Future<void> _triggerSystemRestore() async {
+    if (_isRestoringSystem || _isCreatingSystemBackup) return;
+    setState(() => _isRestoringSystem = true);
     try {
       final result = await FilePicker.pickFiles(
         type: FileType.custom,
@@ -2068,6 +2087,8 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
           SnackBar(content: Text('Restore error: $e'), backgroundColor: Colors.red),
         );
       }
+    } finally {
+      if (mounted) setState(() => _isRestoringSystem = false);
     }
   }
 
@@ -4410,7 +4431,15 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
     );
   }
 
+  Widget _storageActionProgress(String label, {double size = 16}) {
+    return SizedBox.square(
+      dimension: size,
+      child: CircularProgressIndicator(strokeWidth: 2, semanticsLabel: label),
+    );
+  }
+
   Widget _buildOutletWiseStorageCard() {
+    final systemBackupOrRestoreRunning = _isCreatingSystemBackup || _isRestoringSystem;
     final filteredOutlets = _outletStorageList.where((item) {
       if (_outletSearchQuery.isEmpty) return true;
       final q = _outletSearchQuery;
@@ -4511,9 +4540,13 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
                       textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
-                    icon: Icon(isMaintenanceActive ? Icons.pause_circle_filled : Icons.build_circle_rounded, size: 16),
-                    label: Text(isMaintenanceActive ? 'Stop All Outlets (Active)' : 'Emergency Maintenance'),
-                    onPressed: _showMaintenanceModeDialog,
+                    icon: _isSavingMaintenance
+                        ? _storageActionProgress('Updating maintenance')
+                        : Icon(isMaintenanceActive ? Icons.pause_circle_filled : Icons.build_circle_rounded, size: 16),
+                    label: Text(_isSavingMaintenance
+                        ? 'Updating Maintenance…'
+                        : isMaintenanceActive ? 'Stop All Outlets (Active)' : 'Emergency Maintenance'),
+                    onPressed: _isSavingMaintenance ? null : _showMaintenanceModeDialog,
                   ),
                   ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
@@ -4523,9 +4556,11 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
                       textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
-                    icon: const Icon(Icons.archive_rounded, size: 16),
-                    label: const Text('Complete System Backup (.ZIP)'),
-                    onPressed: _triggerSystemBackup,
+                    icon: _isCreatingSystemBackup
+                        ? _storageActionProgress('Backing up system')
+                        : const Icon(Icons.archive_rounded, size: 16),
+                    label: Text(_isCreatingSystemBackup ? 'Backing Up System…' : 'Complete System Backup (.ZIP)'),
+                    onPressed: systemBackupOrRestoreRunning ? null : _triggerSystemBackup,
                   ),
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
@@ -4535,14 +4570,18 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
                       textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
-                    icon: const Icon(Icons.settings_backup_restore_rounded, size: 16),
-                    label: const Text('Restore System'),
-                    onPressed: _triggerSystemRestore,
+                    icon: _isRestoringSystem
+                        ? _storageActionProgress('System restore in progress')
+                        : const Icon(Icons.settings_backup_restore_rounded, size: 16),
+                    label: Text(_isRestoringSystem ? 'Restore in Progress…' : 'Restore System'),
+                    onPressed: systemBackupOrRestoreRunning ? null : _triggerSystemRestore,
                   ),
                   IconButton(
-                    icon: const Icon(Icons.refresh, size: 20, color: Color(0xFF64748B)),
-                    tooltip: 'Refresh Storage & Bandwidth',
-                    onPressed: () => _fetchEnterpriseStorage(),
+                    icon: _isLoadingStorage
+                        ? _storageActionProgress('Refreshing storage and bandwidth', size: 20)
+                        : const Icon(Icons.refresh, size: 20, color: Color(0xFF64748B)),
+                    tooltip: _isLoadingStorage ? 'Refreshing Storage & Bandwidth…' : 'Refresh Storage & Bandwidth',
+                    onPressed: _isLoadingStorage ? null : () => _fetchEnterpriseStorage(),
                   ),
                 ],
               ),
@@ -4618,6 +4657,8 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
                 ],
                 rows: visibleOutlets.map((item) {
                   final oId = item['outletId'];
+                  final outletId = int.tryParse('$oId') ?? 1;
+                  final isExporting = _outletBackupsInProgress.contains(outletId);
                   final oCode = item['outletCode'] ?? '';
                   final oName = item['outletName'] ?? '';
                   final oModule = item['businessModule'] ?? 'ALL';
@@ -4705,9 +4746,11 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
                             textStyle: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
                           ),
-                          icon: const Icon(Icons.download_rounded, size: 14),
-                          label: const Text('Export .posbak'),
-                          onPressed: () => _triggerOutletBackup(int.tryParse('$oId') ?? 1, oCode, oName),
+                          icon: isExporting
+                              ? _storageActionProgress('Exporting backup', size: 14)
+                              : const Icon(Icons.download_rounded, size: 14),
+                          label: Text(isExporting ? 'Exporting .posbak…' : 'Export .posbak'),
+                          onPressed: isExporting ? null : () => _triggerOutletBackup(outletId, oCode, oName),
                         ),
                       ),
                     ],
