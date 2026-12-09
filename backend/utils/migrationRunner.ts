@@ -1,6 +1,6 @@
 import migrations from './migrations';
 
-export async function runMigrations(db: any): Promise<void> {
+export async function runMigrations(db: any, { strict = false } = {}): Promise<void> {
     await db.query(`
     CREATE TABLE IF NOT EXISTS schema_version (
       version INT PRIMARY KEY,
@@ -21,6 +21,7 @@ export async function runMigrations(db: any): Promise<void> {
             try {
                 await migration.up(db);
             } catch (migErr: any) {
+                if (strict) throw new Error(`Migration ${migration.version}: ${migErr.message}`);
                 console.warn(`⚠️ Migration ${migration.version} notice:`, migErr.message);
                 await db.query("ROLLBACK;").catch(() => {});
             }
@@ -30,7 +31,9 @@ export async function runMigrations(db: any): Promise<void> {
                     "INSERT INTO schema_version(version) VALUES ($1) ON CONFLICT (version) DO NOTHING",
                     { bind: [migration.version] }
                 );
-            } catch (_) {}
+            } catch (error) {
+                if (strict) throw error;
+            }
 
             currentVersion = migration.version;
         }

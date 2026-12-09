@@ -7,10 +7,18 @@ import fs from 'fs';
 import fsPromises from 'fs/promises';
 import path from 'path';
 import crypto from 'crypto';
+import os from 'os';
+import { pipeline } from 'stream/promises';
+import { createCompleteBackup, restoreCompleteBackup } from '../../services/enterpriseBackup.service';
 const { sendMail } = require('../../services/email.service');
 const jwtUtil = require('../../utils/jwt.util');
 const { isCloudEnvironment } = require('../../utils/backupTracker');
 const { getBaseUrl } = require('../../utils/urlHelper');
+const serverDataRoot = require('../../utils/runtimeDataRoot')();
+const enterpriseBackupDir = path.join(
+  path.basename(serverDataRoot) === 'backend' ? path.dirname(serverDataRoot) : serverDataRoot, 'backups',
+);
+const enterpriseZipName = /^famalth-enterprise-backup-[\w.-]+\.zip$/i;
 
 function formatBytes(bytes: number, decimals: number = 2): string {
   if (bytes === 0) return '0 Bytes';
@@ -174,6 +182,13 @@ export class BackupManagementController {
       const activeDb = (req as any).propertyDb;
       const userRole = String(req.user?.role || '').toUpperCase();
       const isSuperAdmin = userRole === 'SUPER_ADMIN' || userRole === 'ENTERPRISE_ADMIN';
+      if (enterpriseZipName.test(filename)) {
+        if (!isSuperAdmin) return res.status(403).json({ success: false, message: 'Enterprise administrator access required.' });
+        const file = path.join(enterpriseBackupDir, filename);
+        if (!fs.existsSync(file)) return res.status(404).json({ success: false, message: 'Backup file not found.' });
+        res.download(file, filename);
+        return;
+      }
       const outletCode = String((req as any).outlet_code || req.user?.outlet_code || req.outlet?.outlet_code || req.outlet?.code || '');
 
       const fileBuffer = await TenantBackupService.readBackupBuffer(activeDb, filename, outletCode, isSuperAdmin);
@@ -287,11 +302,13 @@ export class BackupManagementController {
 
       const activeDb = (req as any).propertyDb;
       const includeUploads = req.body?.includeUploads !== false;
-      const result = await TenantBackupService.createEnterpriseZipBackup(activeDb, includeUploads);
+      req.setTimeout(45 * 60_000);
+      res.setTimeout(45 * 60_000);
+      const result = await createCompleteBackup(activeDb, enterpriseBackupDir, serverDataRoot, includeUploads);
 
       return res.json({
         success: true,
-        message: `Complete enterprise system backup ZIP created (${result.totalRecords} records + uploads secured).`,
+        message: `Complete system backup ZIP created with ${result.totalRecords} database rows.`,
         data: result,
       });
     } catch (err: any) {
@@ -301,44 +318,42 @@ export class BackupManagementController {
   }
 
   /**
-   * 7. Restore Full System Backup (.zip or .posbak) (Super Admin Only)
+   * 7. Replace the destination database with a complete system ZIP.
    * POST /api/backup/restore-system-backup
    */
   public static async restoreSystemBackup(req: Request, res: Response) {
+    let temp: string | undefined;
     try {
       const userRole = String(req.user?.role || '').toUpperCase();
       if (userRole !== 'SUPER_ADMIN' && userRole !== 'ENTERPRISE_ADMIN') {
         return res.status(403).json({ success: false, message: 'Only Super Admins can restore full system backups.' });
       }
 
-      const activeDb = (req as any).propertyDb;
-      const { base64, filename } = req.body;
-      let fileBuffer: Buffer | null = null;
-      const resolvedFilename = String(filename || 'system_backup.zip');
-
-      if (base64) {
-        fileBuffer = Buffer.from(base64, 'base64');
-      } else if (filename) {
-        const filePath = TenantBackupService.resolveBackupFilePath(filename, undefined, true);
-        if (filePath && fs.existsSync(filePath)) {
-          fileBuffer = await fsPromises.readFile(filePath);
-        }
+      if (req.query.replace !== 'true' || !req.is('application/zip')) {
+        return res.status(400).json({ success: false, message: 'Confirm replacement and upload a complete system ZIP.' });
       }
 
-      if (!fileBuffer || fileBuffer.length === 0) {
-        return res.status(400).json({ success: false, message: 'No system backup payload provided.' });
+      req.setTimeout(45 * 60_000);
+      res.setTimeout(45 * 60_000);
+      temp = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'famalth-restore-upload-'));
+      const uploaded = path.join(temp, 'archive.zip');
+      await pipeline(req, fs.createWriteStream(uploaded, { mode: 0o600 }));
+      if ((await fsPromises.stat(uploaded)).size === 0) {
+        return res.status(400).json({ success: false, message: 'The uploaded system ZIP is empty.' });
       }
-
-      const result = await TenantBackupService.restoreEnterpriseZipBackup(activeDb, fileBuffer, resolvedFilename);
+      const result = await restoreCompleteBackup((req as any).propertyDb, uploaded, serverDataRoot);
+      storageStatsCache.clear();
 
       return res.json({
         success: true,
-        message: `System backup restored successfully! Restored ${result.totalRecordsRestored} records across ${result.tablesRestored.length} tables.${result.uploadsRestored ? ' Uploads unpacked.' : ''}`,
+        message: `System backup restored and verified. ${result.totalRecordsRestored} rows across ${result.tablesRestored.length} tables.${result.uploadsRestored ? ' Server files restored.' : ''}`,
         data: result,
       });
     } catch (err: any) {
       console.error('restoreSystemBackup error:', err);
       return res.status(500).json({ success: false, message: err.message || 'System restore failed.' });
+    } finally {
+      if (temp) await fsPromises.rm(temp, { recursive: true, force: true }).catch(console.error);
     }
   }
 

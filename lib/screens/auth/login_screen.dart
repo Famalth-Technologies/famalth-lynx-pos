@@ -91,7 +91,7 @@ class _LoginScreenState extends State<LoginScreen>
     getVersion();
     _checkServerHealth();
 
-    if (widget.initialOutletCode != null && widget.initialOutletCode!.isNotEmpty) {
+    if (AppConfig.outlets.contains(widget.initialOutletCode)) {
       _selectedOutlet = widget.initialOutletCode;
     } else if (AppConfig.outlets.isNotEmpty) {
       _selectedOutlet = AppConfig.outlets.first;
@@ -118,11 +118,8 @@ class _LoginScreenState extends State<LoginScreen>
   Future<void> _initLastSelectedOutlet() async {
     try {
       final lastCode = await LocalPreferences.getLastOutletCode();
-      if (lastCode != null && lastCode.isNotEmpty) {
-        if (!AppConfig.outlets.contains(lastCode)) {
-          AppConfig.outlets.insert(0, lastCode);
-        }
-        if (mounted && (widget.initialOutletCode == null || widget.initialOutletCode!.isEmpty)) {
+      if (lastCode != null && AppConfig.outlets.contains(lastCode)) {
+        if (mounted && !AppConfig.outlets.contains(widget.initialOutletCode)) {
           setState(() {
             _selectedOutlet = lastCode;
           });
@@ -415,11 +412,6 @@ class _LoginScreenState extends State<LoginScreen>
 
       if (result.success) {
         TextInput.finishAutofillContext(shouldSave: true);
-        if (_selectedOutlet != null && !AppConfig.outlets.contains(_selectedOutlet)) {
-          final updated = List<String>.from(AppConfig.outlets)..add(_selectedOutlet!);
-          await AppConfig.saveConfig(AppConfig.baseUrl, updated);
-        }
-
         if (result.licenseStatus == 'WARNING') {
           await _showExpiryWarningDialog(result.daysRemaining);
         }
@@ -495,11 +487,6 @@ class _LoginScreenState extends State<LoginScreen>
 
       if (result.success) {
         TextInput.finishAutofillContext(shouldSave: true);
-        if (_selectedOutlet != null && !AppConfig.outlets.contains(_selectedOutlet)) {
-          final updated = List<String>.from(AppConfig.outlets)..add(_selectedOutlet!);
-          await AppConfig.saveConfig(AppConfig.baseUrl, updated);
-        }
-
         if (result.licenseStatus == 'WARNING') {
           await _showExpiryWarningDialog(result.daysRemaining);
         }
@@ -565,11 +552,6 @@ class _LoginScreenState extends State<LoginScreen>
 
       if (result.success) {
         TextInput.finishAutofillContext(shouldSave: true);
-        if (_selectedOutlet != null && !AppConfig.outlets.contains(_selectedOutlet)) {
-          final updated = List<String>.from(AppConfig.outlets)..add(_selectedOutlet!);
-          await AppConfig.saveConfig(AppConfig.baseUrl, updated);
-        }
-
         if (result.licenseStatus == 'WARNING') {
           await _showExpiryWarningDialog(result.daysRemaining);
         }

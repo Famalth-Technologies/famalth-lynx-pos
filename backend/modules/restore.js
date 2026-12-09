@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.cleanDatabaseSchema = cleanDatabaseSchema;
 exports.executeSqlFileViaNode = executeSqlFileViaNode;
 exports.executeDatabaseRestore = executeDatabaseRestore;
+exports.restoreLatestOutletBackup = restoreLatestOutletBackup;
 exports.autoRestoreLatest = autoRestoreLatest;
 exports.restoreFromEncBuffer = restoreFromEncBuffer;
 const fs_1 = __importDefault(require("fs"));
@@ -180,6 +181,47 @@ async function executeDatabaseRestore(sqlFilePath, db_name, db_user, db_pass, ho
     catch (migErr) {
         console.warn("⚠️ Notice during post-restore migration check:", migErr.message);
     }
+}
+async function downloadFambak(folderId) {
+    if (process.env.GOOGLE_APPLICATION_CREDENTIALS && /^[\w-]+$/.test(folderId)) {
+        const { google } = require('googleapis');
+        const auth = new google.auth.GoogleAuth({ scopes: ['https://www.googleapis.com/auth/drive.readonly'] });
+        const drive = google.drive({ version: 'v3', auth });
+        const { data } = await drive.files.list({
+            q: `'${folderId}' in parents and trashed = false and name contains '.fambak'`,
+            orderBy: 'modifiedTime desc',
+            fields: 'files(id,name)',
+            supportsAllDrives: true, includeItemsFromAllDrives: true
+        });
+        const file = data.files?.find((entry) => entry.id && /\.fambak$/i.test(entry.name || ''));
+        if (!file)
+            throw new Error('No .fambak backup was found in the outlet’s Drive folder.');
+        const download = await drive.files.get({ fileId: file.id, alt: 'media', supportsAllDrives: true }, { responseType: 'arraybuffer' });
+        return { filename: file.name, base64: Buffer.from(download.data).toString('base64') };
+    }
+    try {
+        const result = await (0, driveService_1.sendToGoogleScript)({ action: 'download_latest_backup', folderId, format: 'fambak' });
+        if (result?.base64 && /\.fambak$/i.test(result.filename || ''))
+            return result;
+    }
+    catch (_) { }
+    throw new Error('The cloud backup service did not return a .fambak archive. Download the outlet’s .fambak backup and choose Restore Backup, or configure Drive access for this Local Server.');
+}
+async function restoreLatestOutletBackup(folderId, outletCode) {
+    const { base64 } = await downloadFambak(folderId);
+    const buffer = Buffer.from(base64, 'base64');
+    const { TenantBackupService } = require('../services/tenantBackup.service');
+    const manifest = await TenantBackupService.inspectBackupManifest(buffer);
+    if (manifest.scope !== 'OUTLET' || manifest.outlets.length !== 1 ||
+        manifest.outlets[0].code.toUpperCase() !== outletCode.toUpperCase()) {
+        throw new Error('The latest backup does not belong to the verified outlet.');
+    }
+    await TenantBackupService.restoreFambakBackup(propertyDb.sequelize || propertyDb, buffer, {
+        scope: 'OUTLET',
+        selectedOutletCode: outletCode,
+        targetOutletCode: outletCode,
+        overwriteExisting: false
+    });
 }
 async function autoRestoreLatest(folderId, outletCode) {
     const config = (0, decryptConfig_1.default)();

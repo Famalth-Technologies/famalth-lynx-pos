@@ -57,6 +57,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
   bool _isRestoringLocalEnc = false;
   bool _obscurePin = true;
   bool _forgotPinMode = false;
+  String? _archiveChallenge;
   String? _restoreEncName;
   List<int>? _restoreEncBytes;
 
@@ -111,6 +112,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
       _setupOtpCode.clear();
       _isEmailVerified = false;
       _isOtpSentForSetup = false;
+      _archiveChallenge = null;
       _restoreEncName = null;
       _restoreEncBytes = null;
 
@@ -223,28 +225,14 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
     Map<String, dynamic> verification,
   ) async {
     if (_isLocalSetupServer) {
-      final folderId = verification['folderId']?.toString().trim() ?? '';
-      final rawClientData = verification['clientData'];
-
-      if (_restoreDatabaseOnLink) {
-        if (folderId.isEmpty || rawClientData is! Map) {
-          throw Exception('Verified outlet recovery details are incomplete.');
-        }
-        await recoveryCtrl.executeRecovery(
-          folderId,
-          Map<String, dynamic>.from(rawClientData),
-          skipRestore: false,
-        );
-      } else {
-        // Link workstation only without database restore!
-        if (folderId.isNotEmpty && rawClientData is Map) {
-          await recoveryCtrl.executeRecovery(
-            folderId,
-            Map<String, dynamic>.from(rawClientData),
-            skipRestore: true,
-          );
-        }
+      final token = verification['recovery_token']?.toString().trim() ?? '';
+      if (token.isEmpty) {
+        throw Exception('Verify this outlet again before starting recovery.');
       }
+      await recoveryCtrl.executeRecovery(
+        token,
+        skipRestore: !_restoreDatabaseOnLink,
+      );
     }
 
     await _submitExistingClient();
@@ -418,7 +406,23 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
 
     setState(() => _isLoading = true);
     try {
-      final msg = await outletCtrl.sendSetupOtp(email);
+      String msg;
+      if (_mode == SetupMode.restoreLocal) {
+        final name = _restoreEncName;
+        final bytes = _restoreEncBytes;
+        if (name == null || bytes == null) {
+          throw Exception('Select a .fambak backup archive first.');
+        }
+        final response = await BackupService.requestArchiveRestoreOtp(email, name, bytes);
+        if (response['success'] != true || response['challenge'] is! String) {
+          throw Exception(response['message'] ?? 'Could not request a restore code.');
+        }
+        if (!mounted || _restoreEncBytes != bytes || _mode != SetupMode.restoreLocal) return;
+        _archiveChallenge = response['challenge'] as String;
+        msg = response['message'].toString();
+      } else {
+        msg = await outletCtrl.sendSetupOtp(email);
+      }
 
       if (!mounted) return;
       setState(() => _isOtpSentForSetup = true);
@@ -451,10 +455,14 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
 
     setState(() => _isLoading = true);
     try {
-      await outletCtrl.verifySetupOtp(
-        _contactEmail.text.trim(),
-        _setupOtpCode.text.trim(),
-      );
+      if (_mode == SetupMode.restoreLocal) {
+        final challenge = _archiveChallenge;
+        if (challenge == null) throw Exception('Request a restore code first.');
+        await BackupService.verifyArchiveRestoreOtp(challenge, _setupOtpCode.text.trim());
+        if (!mounted || _archiveChallenge != challenge) return;
+      } else {
+        await outletCtrl.verifySetupOtp(_contactEmail.text.trim(), _setupOtpCode.text.trim());
+      }
 
       if (!mounted) return;
       setState(() {
@@ -484,6 +492,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
 
   void _resetEmailVerification() {
     setState(() {
+      _archiveChallenge = null;
       _isEmailVerified = false;
       _isOtpSentForSetup = false;
       _setupOtpCode.clear();
@@ -493,15 +502,15 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
   Future<void> _pickRestoreEncFile() async {
     final result = await FilePicker.pickFiles(
       type: FileType.custom,
-      allowedExtensions: const ['fambak', 'posbak'],
+      allowedExtensions: const ['fambak'],
       withData: true,
     );
     if (result == null || result.files.isEmpty) return;
     final file = result.files.first;
     final name = file.name.trim();
     final lowerName = name.toLowerCase();
-    if (!lowerName.endsWith('.fambak') && !lowerName.endsWith('.posbak')) {
-      _showError('Only proprietary .fambak backup archive files are allowed (.enc has been retired).');
+    if (!lowerName.endsWith('.fambak')) {
+      _showError('Select a .fambak backup archive.');
       return;
     }
 
@@ -511,6 +520,8 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
       _showError('Selected backup file is empty or unreadable.');
       return;
     }
+    if (!mounted || _mode != SetupMode.restoreLocal) return;
+    _resetEmailVerification();
     setState(() {
       _restoreEncName = name;
       _restoreEncBytes = bytes;
@@ -526,7 +537,8 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
       return;
     }
 
-    if (!_isEmailVerified) {
+    final challenge = _archiveChallenge;
+    if (!_isEmailVerified || challenge == null) {
       _showError('Security Verification Required: Please enter your admin email and verify OTP before restoring.');
       return;
     }
@@ -536,6 +548,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
       final res = await BackupService.restoreFromLocalEnc(
         fileName: _restoreEncName!,
         bytes: _restoreEncBytes!,
+        challenge: challenge,
       );
       if (!mounted) return;
 
@@ -569,9 +582,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    _restoreEncName?.toLowerCase().endsWith('.fambak') == true
-                        ? "Outlet backup (.fambak) restored successfully!"
-                        : "System snapshot (.enc) restored successfully!",
+                    'Outlet backup (.fambak) restored successfully!',
                     style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
                   ),
                   const SizedBox(height: 10),
@@ -709,6 +720,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
         ),
       );
     } catch (e) {
+      if (mounted) _resetEmailVerification();
       _showError(e.toString());
     } finally {
       if (mounted) setState(() => _isRestoringLocalEnc = false);
@@ -981,7 +993,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
               scheme: scheme,
               mode: SetupMode.restoreLocal,
               title: "Restore Backup / Snapshot",
-              subtitle: "Disaster recovery from .fambak or .enc backup file",
+              subtitle: "Disaster recovery from a .fambak backup",
               icon: Icons.restore_rounded,
             ),
           ],
@@ -1300,8 +1312,8 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
         icon = Icons.vpn_key_rounded;
         break;
       case SetupMode.restoreLocal:
-        title = "Restore Backup (.fambak / .enc)";
-        subtitle = "Upload an outlet archive (.fambak) or encrypted snapshot (.enc) to restore local data.";
+        title = "Restore Backup (.fambak)";
+        subtitle = "Select a .fambak outlet archive to restore local data.";
         icon = Icons.settings_backup_restore_rounded;
         break;
     }
@@ -1815,14 +1827,14 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
                 SizedBox(width: 6),
                 Expanded(
                   child: Text(
-                    "Download & Restore Snapshot (Full Cloud Recovery)",
+                    "Download & Restore Outlet Backup (.fambak)",
                     style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF0F172A)),
                   ),
                 ),
               ],
             ),
             subtitle: const Text(
-              "Downloads the cloud backup snapshot and restores the entire database. Missing columns and tables will be healed automatically.",
+              "Downloads the latest .fambak snapshot for this outlet and restores its data.",
               style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
             ),
             onChanged: (val) => setState(() => _restoreDatabaseOnLink = val ?? true),
@@ -1903,7 +1915,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
               const SizedBox(width: 10),
               const Expanded(
                 child: Text(
-                  "Select a manual backup file (.fambak or .enc) to restore an individual outlet or the full system directly on this workstation without Google Drive.",
+                  "Select a .fambak backup and verify the outlet’s registered admin email to restore it on this workstation.",
                   style: TextStyle(color: Color(0xFF1E40AF), fontSize: 12.5),
                 ),
               ),
@@ -1954,7 +1966,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
                       const SizedBox(height: 2),
                       Text(
                         _restoreEncName != null
-                            ? "${(_restoreEncBytes?.length ?? 0) ~/ 1024} KB · ${_restoreEncName!.toLowerCase().endsWith('.fambak') ? 'Secured Outlet Archive (.fambak)' : 'Backup Archive'} ready to restore"
+                            ? "${(_restoreEncBytes?.length ?? 0) ~/ 1024} KB · Secured outlet archive (.fambak)"
                             : "Supports Famalth proprietary secured outlet archives (.fambak)",
                         style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
                       ),
@@ -1978,7 +1990,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
               : (!_isEmailVerified
                   ? "Verify Email OTP to Unlock Restore"
                   : (_restoreEncName != null
-                      ? "Restore Selected Backup (${_restoreEncName!.toLowerCase().endsWith('.fambak') ? '.fambak' : 'Archive'})"
+                      ? "Restore Selected Backup (.fambak)"
                       : "Restore Backup (.fambak)")),
           _isEmailVerified ? Icons.restore_page_rounded : Icons.lock_outline_rounded,
           scheme,

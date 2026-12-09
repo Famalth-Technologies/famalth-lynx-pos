@@ -123,7 +123,7 @@ app.use((0, cors_1.default)({
 app.use('/uploads', express_1.default.static(path_1.default.join(rootDir, 'uploads')));
 app.use('/storage', express_1.default.static(path_1.default.join(rootDir, 'storage')));
 let schemaReady = false;
-
+const bundledPostgres = process.env.FAMALTH_BUNDLED_POSTGRES === 'true' && Boolean(process.env.DB_DATABASE);
 // health
 app.get('/health', async (req, res) => {
     try {
@@ -147,7 +147,7 @@ app.get('/health', async (req, res) => {
         if (!process.env.DATABASE_URL && !process.env.DB_HOST) {
             const configPath = path_1.default.join(rootDir, 'config.enc');
             const sysConfigPath = path_1.default.join(rootDir, 'sysConfig.enc');
-            if (!fs_1.default.existsSync(configPath)) {
+            if (!bundledPostgres && !fs_1.default.existsSync(configPath)) {
                 return res.json({ success: false, action: 'RECOVER_CONFIG', message: "Configuration missing." });
             }
             if (!schemaReady) {
@@ -218,7 +218,7 @@ else {
 (async () => {
     try {
         const configPath = path_1.default.join(rootDir, 'config.enc');
-        if (!process.env.DATABASE_URL && !process.env.DB_HOST && !fs_1.default.existsSync(configPath)) {
+        if (!bundledPostgres && !process.env.DATABASE_URL && !process.env.DB_HOST && !fs_1.default.existsSync(configPath)) {
             console.log('⚠️ [SYSTEM] config.enc is missing and cloud DB not set. Skipping database boot.');
             console.log('🛡️ [SYSTEM] Server entering Recovery Mode.');
             return;
@@ -926,6 +926,8 @@ function gracefulShutdown(signal) {
         }
         process.exit(0);
     });
+    // Node 18 leaves idle keep-alive sockets open when the HTTP listener closes.
+    server.closeIdleConnections?.();
     // Force exit after 10 seconds if shutdown hangs
     setTimeout(() => {
         console.error('⚠️ [SYSTEM] Forced shutdown due to timeout.');
@@ -934,4 +936,13 @@ function gracefulShutdown(signal) {
 }
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+if (process.env.FAMALTH_SERVER_LAUNCHER === 'true') {
+    const commands = require('readline').createInterface({ input: process.stdin });
+    commands.on('line', (line) => {
+        if (line !== 'stop')
+            return;
+        commands.close();
+        gracefulShutdown('launcher');
+    });
+}
 exports.default = app;

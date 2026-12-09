@@ -2359,36 +2359,6 @@ begin
     ForceDirectories(
       ExpandConstant('{app}')
     );
-
-    { -------------------------------------------------------------- }
-    { Add Defender exclusion ONLY for Famalth application directory  }
-    { -------------------------------------------------------------- }
-
-    WizardForm.StatusLabel.Caption :=
-      'Configuring Famalth Lynx Security Exclusion...';
-
-    WizardForm.Refresh;
-
-    Exec(
-      'powershell.exe',
-
-      '-ExecutionPolicy Bypass ' +
-      '-WindowStyle Hidden ' +
-      '-Command "try { ' +
-      'Add-MpPreference -ExclusionPath ''' +
-      ExpandConstant('{app}') +
-      ''' -ErrorAction Stop ' +
-      '} catch {}"',
-
-      '',
-
-      SW_HIDE,
-
-      ewWaitUntilTerminated,
-
-      ResultCode
-    );
-
   end;
 
 

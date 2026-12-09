@@ -10,8 +10,8 @@ existing MSIX, also pass -ApplicationId if its manifest uses a different ID.
 Increase AppVersion in the selected product's Inno script (or pass -Version)
 before each Store update. Each product uses its own Partner Center identity.
 The Flutter apps and Local Server keep configuration in writable user storage.
-Local Server starts on demand and uses an existing PostgreSQL deployment.
-Use the standalone backend installer for machine-level PostgreSQL setup.
+Local Server bundles PostgreSQL and starts it under the signed-in user.
+Pass the extracted x64 PostgreSQL 18 binary distribution with -PostgreSqlDistribution.
 
 .EXAMPLE
 .\installer\Build-FamalthLynxMsix.ps1
@@ -23,13 +23,17 @@ Use the standalone backend installer for machine-level PostgreSQL setup.
 .\installer\Build-FamalthLynxMsix.ps1 -Product EnterpriseConsole
 
 .EXAMPLE
-.\installer\Build-FamalthLynxMsix.ps1 -Product LocalServer
+.\installer\Build-FamalthLynxMsix.ps1 -Product LocalServer -PostgreSqlDistribution 'D:\ReleaseTools\PostgreSQL18'
 
 .PARAMETER SkipBuild
 Packages an existing release built from the intended product's source. Build
 Flutter releases with --dart-define=FAMALTH_STORE_PACKAGE=true. For Local Server,
 provide a server executable built from this source with -BackendBinary. Local Server
-runs as the signed-in user and requires PostgreSQL and licensed configuration.
+runs as the signed-in user and requires its licensed configuration.
+
+.PARAMETER PostgreSqlDistribution
+Root of a clean PostgreSQL 18 x64 binary distribution with bin, lib, share,
+and the upstream license notices. Do not use a customer's server directory.
 #>
 [CmdletBinding()]
 param(
@@ -41,6 +45,7 @@ param(
     [string]$ApplicationId,
     [string]$Version,
     [string]$BackendBinary,
+    [string]$PostgreSqlDistribution,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'Output'),
     [switch]$SkipBuild
 )
@@ -118,6 +123,32 @@ $makeAppx = if ($makeAppxCommand) { $makeAppxCommand.Source } else {
 }
 if (!$makeAppx) { throw 'Install the Windows SDK with MakeAppx.exe, then run this script again.' }
 
+if ($Product -eq 'LocalServer') {
+    if (!$PostgreSqlDistribution) { throw 'Pass -PostgreSqlDistribution with a clean PostgreSQL 18 x64 binary distribution.' }
+    $pgSource = (Resolve-Path -LiteralPath $PostgreSqlDistribution).ProviderPath
+    $pgTools = @('postgres.exe', 'initdb.exe', 'pg_ctl.exe', 'psql.exe', 'pg_dump.exe', 'pg_restore.exe')
+    foreach ($relative in @('share\postgres.bki', 'lib', 'bin\libpq.dll') + @($pgTools | ForEach-Object { "bin\$_" })) {
+        if (!(Test-Path -LiteralPath (Join-Path $pgSource $relative))) {
+            throw "The PostgreSQL distribution is missing $relative."
+        }
+    }
+    $postgresExe = Join-Path $pgSource 'bin\postgres.exe'
+    $pgHeader = [IO.BinaryReader]::new([IO.File]::OpenRead($postgresExe))
+    try {
+        $pgHeader.BaseStream.Position = 0x3c
+        $pgHeader.BaseStream.Position = $pgHeader.ReadInt32()
+        if ($pgHeader.ReadUInt32() -ne 0x4550 -or $pgHeader.ReadUInt16() -ne 0x8664) {
+            throw 'The PostgreSQL distribution must contain x64 Windows binaries.'
+        }
+    } finally { $pgHeader.Dispose() }
+    $pgVersion = & $postgresExe --version
+    if ($LASTEXITCODE -ne 0 -or $pgVersion -notmatch '^postgres \(PostgreSQL\) 18\.') {
+        throw 'Supply a runnable PostgreSQL 18 x64 binary distribution.'
+    }
+    $pgLicenses = @(Get-ChildItem -LiteralPath $pgSource -File | Where-Object { $_.Name -match 'license|copying|notice' })
+    if (!$pgLicenses.Count) { throw 'Include the upstream PostgreSQL license notices in the distribution folder.' }
+}
+
 $release = Join-Path $repo 'build\windows\x64\runner\Release'
 $runner = 'FamalthLynx.exe'
 if ($Product -eq 'EnterpriseConsole' -and $SkipBuild) {
@@ -155,11 +186,23 @@ try {
         if (!(Test-Path -LiteralPath $packagedServer -PathType Leaf)) {
             throw 'The Local Server build did not produce server.exe.'
         }
+        $pgPayload = Join-Path $payload 'PostgreSQL'
+        $pgBin = Join-Path $pgPayload 'bin'
+        $null = New-Item -ItemType Directory -Path $pgBin -Force
+        Get-ChildItem -LiteralPath (Join-Path $pgSource 'bin') -Filter '*.dll' -File | Copy-Item -Destination $pgBin
+        foreach ($tool in $pgTools) {
+            Copy-Item -LiteralPath (Join-Path $pgSource "bin\$tool") -Destination $pgBin
+        }
+        foreach ($folder in @('lib', 'share')) {
+            Copy-Item -LiteralPath (Join-Path $pgSource $folder) -Destination $pgPayload -Recurse
+        }
+        $pgLicenses | Copy-Item -Destination $pgPayload
         $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
         $launcher = Join-Path $payload $settings.Executable
         $launcherSource = Join-Path $PSScriptRoot 'LocalServerLauncher.cs'
+        $postgresSource = Join-Path $PSScriptRoot 'BundledPostgres.cs'
         $launcherIcon = Join-Path $repo 'windows\runner\resources\app_icon.ico'
-        & $csc /nologo /target:winexe /platform:x64 "/out:$launcher" "/win32icon:$launcherIcon" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll $launcherSource
+        & $csc /nologo /target:winexe /platform:x64 "/out:$launcher" "/win32icon:$launcherIcon" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Security.dll /reference:System.Web.Extensions.dll $launcherSource $postgresSource
         if ($LASTEXITCODE -ne 0) { throw "Local Server launcher build failed (exit $LASTEXITCODE)." }
     } else {
         if (!$SkipBuild) {

@@ -4,19 +4,33 @@ const fs = require("fs");
 const path = require("path");
 const bcrypt = require("bcryptjs");
 const { sendToGoogleScript } = require("../../modules/driveService");
-const { downloadSystemConfigs } = require("../../modules/updownconfig");
-const { autoRestoreLatest } = require("../../modules/restore");
+const { restoreLatestOutletBackup } = require("../../modules/restore");
 const sysConfig = require('../../utils/configManager');
 const https = require('https');
 const { spawn } = require('child_process');
+const { randomBytes, randomInt } = require('crypto');
+const { isCloudEnvironment } = require('../../utils/backupTracker');
 const rootDir = require('../../utils/runtimeDataRoot')();
 const effectiveConfig = (sysConfig && sysConfig.default) ? sysConfig.default : (sysConfig || {});
 const SHEET_ID = effectiveConfig.sheetId || null;
 const ROOT_FOLDER_ID = effectiveConfig.rootFolderId || null;
 const CLIENT_FILE = path.join(rootDir, "client.json");
-const { sendOtpEmail } = require("../../modules/emailService");
+const { sendEmail } = require("../../modules/emailService");
 const { sendOutletRecoveryEmail } = require("../../modules/emailService");
 const OTP_STORE_FILE = path.join(rootDir, "data", "otp_store.json");
+const recoveryTickets = new Map();
+function issueRecoveryTicket(folderId, clientData) {
+    const now = Date.now();
+    for (const [id, ticket] of recoveryTickets) {
+        if (ticket.expires <= now)
+            recoveryTickets.delete(id);
+    }
+    if (!folderId || !clientData?.outlet_code)
+        throw new Error('Outlet recovery details are incomplete.');
+    const token = randomBytes(32).toString('hex');
+    recoveryTickets.set(token, { folderId, clientData, expires: now + 10 * 60 * 1000 });
+    return token;
+}
 function normalizeValue(value) {
     return value ? value.toString().trim().toLowerCase() : "";
 }
@@ -46,6 +60,12 @@ function pruneExpiredOtps(store) {
         }
     }
 }
+function recordFailedOtpAttempt(store, key, record) {
+    record.attempts = (record.attempts || 0) + 1;
+    if (record.attempts >= 5)
+        delete store[key];
+    writeOtpStore(store);
+}
 function findStoredOtp(store, outletCode, contactStr) {
     const normalizedOutletCode = normalizeValue(outletCode);
     const normalizedContactStr = normalizeValue(contactStr);
@@ -53,10 +73,10 @@ function findStoredOtp(store, outletCode, contactStr) {
         const recordOutletCode = normalizeValue(record && record.outletCode);
         const recordContactStr = normalizeValue(record && record.contactStr);
         const recordEmail = normalizeValue(record && (record.targetEmail || emailKey));
-        if ((normalizedOutletCode && recordOutletCode === normalizedOutletCode) ||
-            (normalizedContactStr && (recordContactStr === normalizedContactStr ||
-                recordEmail === normalizedContactStr ||
-                normalizeValue(emailKey) === normalizedContactStr))) {
+        const outletMatches = normalizedOutletCode && recordOutletCode === normalizedOutletCode;
+        const contactMatches = !recordOutletCode && normalizedContactStr &&
+            (recordContactStr === normalizedContactStr || recordEmail === normalizedContactStr);
+        if (normalizedOutletCode ? outletMatches : contactMatches) {
             return { emailKey, record };
         }
     }
@@ -85,6 +105,9 @@ async function verifyOutletForRecovery(req, res) {
             sheetId: SHEET_ID,
             outletCode: outletCode
         });
+        if (normalizeValue(response?.client?.outlet_code) !== normalizeValue(outletCode)) {
+            throw new Error('Outlet not found in cloud records.');
+        }
         // 1. Verify the PIN against the hashed PIN from the cloud
         const storedHash = response.client.recovery_pin_hash;
         if (!storedHash) {
@@ -104,7 +127,8 @@ async function verifyOutletForRecovery(req, res) {
             success: true,
             message: `Identity verified. Ready to restore data for ${response.client.property_name}.`,
             folderId: response.folderId,
-            clientData: response.client
+            clientData: response.client,
+            recovery_token: issueRecoveryTicket(response.folderId, response.client)
         });
     }
     catch (error) {
@@ -120,13 +144,21 @@ async function executeFullSystemRecovery(req, res) {
         req.setTimeout(15 * 60 * 1000);
     if (res.setTimeout)
         res.setTimeout(15 * 60 * 1000);
-    const { folderId, clientData, skipRestore } = req.body;
+    if (isCloudEnvironment())
+        return res.status(403).json({ success: false, message: 'Run workstation recovery using Local Server.' });
+    const token = String(req.body?.recovery_token || '');
+    const ticket = recoveryTickets.get(token);
+    if (!ticket || ticket.expires <= Date.now()) {
+        return res.status(403).json({ success: false, message: 'Verify this outlet again before starting recovery.' });
+    }
+    recoveryTickets.delete(token);
+    const { folderId, clientData } = ticket;
+    const skipRestore = req.body.skipRestore === true;
     try {
         console.log(`[RECOVERY] Executing system setup for: ${clientData.outlet_code} (skipRestore: ${!!skipRestore})`);
         if (!skipRestore) {
             // Restore first; only persist the link if database recovery succeeds.
-            await autoRestoreLatest(folderId);
-            await downloadSystemConfigs(folderId);
+            await restoreLatestOutletBackup(folderId, clientData.outlet_code);
         }
         // 1. Read existing configuration safely
         let clients = [];
@@ -186,7 +218,7 @@ async function executeFullSystemRecovery(req, res) {
 // OTP FALLBACK FUNCTIONS (To support your Flutter UI's "Forgot PIN / ID" flow)
 // ============================================================================
 async function requestRecoveryOtp(req, res) {
-    const { outletCode, contactStr, isResend } = req.body;
+    const { outletCode, contactStr } = req.body;
     try {
         const otpStore = readOtpStore();
         pruneExpiredOtps(otpStore);
@@ -202,6 +234,9 @@ async function requestRecoveryOtp(req, res) {
                 sheetId: SHEET_ID,
                 outletCode: outletCode
             });
+            if (normalizeValue(response?.client?.outlet_code) !== normalizeValue(outletCode)) {
+                throw new Error('Outlet not found in cloud records.');
+            }
             targetEmail = response.client.contact_email;
             if (!targetEmail)
                 throw new Error("No recovery email is registered to this outlet.");
@@ -225,7 +260,7 @@ async function requestRecoveryOtp(req, res) {
         // SPAM PREVENTION: 3-Minute Cooldown Check
         // ---------------------------------------------------------
         const existingRecord = otpStore[emailKey];
-        if (existingRecord && isResend) {
+        if (existingRecord) {
             const timeSinceLastSent = Date.now() - existingRecord.lastSentAt;
             const cooldownMs = 3 * 60 * 1000; // 3 minutes in milliseconds
             if (timeSinceLastSent < cooldownMs) {
@@ -234,7 +269,7 @@ async function requestRecoveryOtp(req, res) {
             }
         }
         // 1. Generate 6-digit OTP
-        const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+        const otpCode = String(randomInt(100000, 1000000));
         // 2. Save OTP to memory
         otpStore[emailKey] = {
             otp: otpCode,
@@ -247,7 +282,11 @@ async function requestRecoveryOtp(req, res) {
         };
         writeOtpStore(otpStore);
         // 3. Send Email
-        await sendOtpEmail(targetEmail, otpCode, "System Recovery Verification");
+        if (await sendEmail(targetEmail, 'Famalth Lynx outlet recovery code', '<p>Your outlet recovery code is <strong>' + otpCode + '</strong>. It expires in ten minutes.</p>') !== true) {
+            delete otpStore[emailKey];
+            writeOtpStore(otpStore);
+            throw new Error('Unable to send the code to the registered email.');
+        }
         res.json({
             success: true,
             message: "OTP sent successfully. Please check your inbox."
@@ -273,7 +312,7 @@ async function verifyAndRecoverConfig(req, res) {
             sheetId: SHEET_ID,
             outletCode: outletCode
         });
-        if (!cloudResponse || !cloudResponse.client) {
+        if (normalizeValue(cloudResponse?.client?.outlet_code) !== normalizeValue(outletCode)) {
             return res.status(404).json({ success: false, message: "Outlet not found in cloud records." });
         }
         const targetEmail = cloudResponse.client.contact_email;
@@ -289,7 +328,7 @@ async function verifyAndRecoverConfig(req, res) {
         const emailKey = targetEmail.toLowerCase();
         // 2. Verify the OTP from the persistent store
         const storedRecord = otpStore[emailKey];
-        if (!storedRecord) {
+        if (normalizeValue(storedRecord?.outletCode) !== normalizeValue(outletCode)) {
             return res.status(401).json({
                 success: false,
                 message: "OTP expired or not requested. Please request a new one."
@@ -304,6 +343,7 @@ async function verifyAndRecoverConfig(req, res) {
             });
         }
         if (storedRecord.otp !== otp) {
+            recordFailedOtpAttempt(otpStore, emailKey, storedRecord);
             return res.status(401).json({
                 success: false,
                 message: "Invalid OTP entered. Please try again."
@@ -367,6 +407,7 @@ async function verifyRecoveryOtp(req, res) {
         }
         // 2. Verify Code
         if (storedRecord.otp !== otp.toString().trim()) {
+            recordFailedOtpAttempt(otpStore, storedEmailKey, storedRecord);
             throw new Error("Invalid OTP code. Please try again.");
         }
         // 3. Success! Delete it so it cannot be reused.
@@ -395,6 +436,9 @@ async function verifyRecoveryOtp(req, res) {
             sheetId: SHEET_ID,
             outletCode: storedRecord.outletCode || outletCode
         });
+        if (normalizeValue(response?.client?.outlet_code) !== normalizeValue(storedRecord.outletCode)) {
+            throw new Error('Outlet not found in cloud records.');
+        }
         // Strip the pin hash before sending data back to the Flutter UI
         if (response.client && response.client.recovery_pin_hash) {
             delete response.client.recovery_pin_hash;
@@ -405,6 +449,7 @@ async function verifyRecoveryOtp(req, res) {
             message: "Identity verified successfully.",
             folderId: response.folderId,
             clientData: response.client,
+            recovery_token: issueRecoveryTicket(response.folderId, response.client),
             data: {
                 outlet_code: storedRecord.outletCode,
                 verified_email: storedEmailKey

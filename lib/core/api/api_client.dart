@@ -125,6 +125,37 @@ class ApiClient {
     return _handleResponse(response, path: path, silent: silent);
   }
 
+  static Future<dynamic> postZip(
+    String path,
+    Stream<List<int>> bytes,
+    int length, {
+    required Duration timeout,
+  }) async {
+    final client = http.Client();
+    try {
+      final request = http.StreamedRequest('POST', _uri(path))
+        ..headers.addAll(await _headers(path))
+        ..headers['Content-Type'] = 'application/zip'
+        ..contentLength = length;
+      final response = await Future.wait([
+        client.send(request).then(http.Response.fromStream),
+        request.sink.addStream(bytes).then((_) => request.sink.close()),
+      ], eagerError: true).timeout(timeout);
+      final uploadResponse = response.first as http.Response;
+      if (uploadResponse.statusCode == 500 &&
+          uploadResponse.body.contains('Cannot destructure property') &&
+          uploadResponse.body.contains('base64') &&
+          uploadResponse.body.contains('req.body')) {
+        throw Exception(
+          'The destination server uses an older restore API. Update the server to a release that supports streamed ZIP restores, then retry.',
+        );
+      }
+      return _handleResponse(uploadResponse, path: path);
+    } finally {
+      client.close();
+    }
+  }
+
   // ---------------- PUT ----------------
   static Future<dynamic> put(
     String path,

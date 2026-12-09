@@ -165,19 +165,45 @@ class BackupService {
     return filename;
   }
 
-  static Future<Map<String, dynamic>> restoreFromLocalEnc({
-    required String fileName,
-    required List<int> bytes,
-  }) async {
-    final lower = fileName.toLowerCase();
-    if (!lower.endsWith('.enc') && !lower.endsWith('.fambak') && !lower.endsWith('.posbak')) {
-      throw Exception('Only .fambak, .posbak, or .enc backup file is allowed');
-    }
-    final res = await ApiClient.post(ApiEndpoints.restoreLocalEncBackup, {
+  static const _archiveRecoveryPath = '/api/inventory/backup/restore-archive';
+
+  static Future<Map<String, dynamic>> requestArchiveRestoreOtp(
+    String email,
+    String fileName,
+    List<int> bytes,
+  ) async {
+    final res = await ApiClient.post('$_archiveRecoveryPath/request-otp', {
+      'email': email,
       'filename': fileName,
       'base64': base64Encode(bytes),
     });
-    return Map<String, dynamic>.from(res is Map ? res : {});
+    return Map<String, dynamic>.from(res);
+  }
+
+  static Future<void> verifyArchiveRestoreOtp(String challenge, String otp) async {
+    final res = await ApiClient.post('$_archiveRecoveryPath/verify-otp', {
+      'challenge': challenge,
+      'otp': otp,
+    });
+    if (res['success'] != true) {
+      throw Exception(res['message'] ?? 'Backup verification failed.');
+    }
+  }
+
+  static Future<Map<String, dynamic>> restoreFromLocalEnc({
+    required String fileName,
+    required List<int> bytes,
+    required String challenge,
+  }) async {
+    final res = await ApiClient.post(ApiEndpoints.restoreLocalEncBackup, {
+      'filename': fileName,
+      'base64': base64Encode(bytes),
+      'challenge': challenge,
+    }, timeout: const Duration(minutes: 15));
+    if (res['success'] != true) {
+      throw Exception(res['message'] ?? 'Backup restore failed.');
+    }
+    return Map<String, dynamic>.from(res);
   }
 
   /// Create Granular .fambak archive backup (All Outlets or Scoped Outlet)

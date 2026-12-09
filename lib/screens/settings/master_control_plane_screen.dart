@@ -1958,7 +1958,7 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
       final res = await ApiClient.post('/api/backup/system-backup', {
         'format': 'zip',
         'includeUploads': true,
-      });
+      }, timeout: const Duration(minutes: 45));
       if (res != null && res['success'] == true) {
         if (!mounted) return;
         final filename = res['data']?['filename'] ?? 'famalth_enterprise_backup_${DateTime.now().millisecondsSinceEpoch}.zip';
@@ -1994,19 +1994,16 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
     try {
       final result = await FilePicker.pickFiles(
         type: FileType.custom,
-        allowedExtensions: ['zip', 'posbak', 'enc', 'json'],
-        withData: true,
+        allowedExtensions: ['zip'],
+        withReadStream: true,
       );
 
       if (result == null || result.files.isEmpty) return;
 
       final file = result.files.first;
-      Uint8List? bytes = file.bytes;
-      if (bytes == null && file.path != null) {
-        bytes = await File(file.path!).readAsBytes();
-      }
-
-      if (bytes == null || bytes.isEmpty) return;
+      final bytes = file.readStream;
+      if (bytes == null || file.size == 0) return;
+      if (!mounted) return;
 
       final confirm = await showDialog<bool>(
         context: context,
@@ -2020,22 +2017,22 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
             ],
           ),
           content: Text(
-            'You are about to restore the system-wide snapshot "${file.name}".\n\n'
-            'This will update catalog and system schemas across all merchants.\n'
-            'Do you wish to proceed?',
+            'Restore "${file.name}" to ${AppConfig.baseUrl}?\n\n'
+            'This replaces the destination database for every outlet and restores '
+            'the uploads included in the backup. Make sure this is the intended destination.',
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: Colors.red.shade700),
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('Proceed Restore', style: TextStyle(color: Colors.white)),
+              child: const Text('Replace Destination Data', style: TextStyle(color: Colors.white)),
             ),
           ],
         ),
       );
 
-      if (confirm != true) return;
+      if (!mounted || confirm != true) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -2044,11 +2041,12 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
         ),
       );
 
-      final base64Payload = base64Encode(bytes);
-      final res = await ApiClient.post('/api/backup/restore-system-backup', {
-        'base64': base64Payload,
-        'filename': file.name,
-      });
+      final res = await ApiClient.postZip(
+        '/api/backup/restore-system-backup?replace=true',
+        bytes,
+        file.size,
+        timeout: const Duration(minutes: 45),
+      );
 
       if (res != null && res['success'] == true && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

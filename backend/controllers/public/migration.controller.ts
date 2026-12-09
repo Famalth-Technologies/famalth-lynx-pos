@@ -1056,6 +1056,22 @@ async function syncMigratedOutletLicenseToExpired(db: any, outletCode: string, b
 /**
  * 3. Ingest and migrate store data onto Cloud Server with Relational ID Translation
  */
+function isMigrationAdmin(role: unknown): boolean {
+    return ['ADMIN', 'SUPER_ADMIN'].includes(String(role || '').toUpperCase());
+}
+
+async function migratedPasswordHash(user: any, adminPassword?: string): Promise<string | null> {
+    if (adminPassword && isMigrationAdmin(user.role)) return bcrypt.hash(adminPassword, 12);
+    for (const candidate of [user.password_hash, user.password]) {
+        if (typeof candidate === 'string' && /^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(candidate)) return candidate;
+    }
+    return null;
+}
+
+function unavailablePasswordHash(): Promise<string> {
+    return bcrypt.hash(require('crypto').randomBytes(32).toString('hex'), 12);
+}
+
 export const importBundle = async (req: Request, res: Response) => {
     try {
         const { bundle, mode = "MERGE_OUTLET", target_outlet_code, admin_password } = req.body;
@@ -1455,39 +1471,33 @@ export const importBundle = async (req: Request, res: Response) => {
                                 const baseUsername = cleanUName.replace(/(_outlet[0-9a-zA-Z]+)+$/i, '');
                                 try {
                                     const matchRows = await db.query(
-                                        `SELECT id, username, outlet_id FROM "users" WHERE "username" ILIKE $1`,
+                                        `SELECT id, username, outlet_id FROM "users" WHERE LOWER("username") = LOWER($1)`,
                                         { bind: [cleanUName], type: QueryTypes.SELECT }
                                     );
                                     const match = matchRows && matchRows.length > 0 ? matchRows[0] : null;
-                                    const uPwd = admin_password 
-                                        ? await bcrypt.hash(admin_password, 10) 
-                                        : (uRow.password_hash || await bcrypt.hash("1234", 10));
+                                    const uPwd = await migratedPasswordHash(uRow, admin_password);
 
-                                    let finalUserId = match?.id;
-
-                                    if (match) {
-                                        if (match.outlet_id === targetOutletId) {
+                                    let finalUserId;
+                                    if (match && Number(match.outlet_id) === Number(targetOutletId)) {
+                                        finalUserId = match.id;
+                                        if (uPwd) {
                                             await db.query(
-                                                `UPDATE "users" SET "password_hash" = $1, "is_active" = true, "role" = $2, "updated_at" = NOW() WHERE "id" = $3`,
-                                                { bind: [uPwd, uRow.role || 'ADMIN', match.id] }
+                                                `UPDATE "users" SET "password_hash" = $1, "updated_at" = NOW() WHERE "id" = $2 AND "outlet_id" = $3`,
+                                                { bind: [uPwd, match.id, targetOutletId] }
                                             );
-                                        } else {
-                                            const uniqueUsername = `${baseUsername}_${outletCode.toLowerCase()}`;
-                                            const [inserted]: any = await db.query(`
-                                                INSERT INTO "users" (username, full_name, role, password_hash, outlet_id, is_active, mobile, created_at, updated_at)
-                                                VALUES ($1, $2, $3, $4, $5, true, $6, NOW(), NOW())
-                                                ON CONFLICT (username) DO UPDATE SET outlet_id = $5, password_hash = $4, is_active = true
-                                                RETURNING id;
-                                            `, { bind: [uniqueUsername, uRow.full_name || baseUsername, uRow.role || 'ADMIN', uPwd, targetOutletId, uRow.mobile || null] });
-                                            if (inserted && inserted.length > 0) finalUserId = inserted[0].id;
                                         }
                                     } else {
+                                        const username = match ? `${baseUsername}_${outletCode.toLowerCase()}` : cleanUName;
                                         const [inserted]: any = await db.query(`
                                             INSERT INTO "users" (username, full_name, role, password_hash, outlet_id, is_active, mobile, created_at, updated_at)
-                                            VALUES ($1, $2, $3, $4, $5, true, $6, NOW(), NOW())
-                                            ON CONFLICT (username) DO UPDATE SET outlet_id = $5, password_hash = $4, is_active = true
+                                            VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+                                            ON CONFLICT (username) DO UPDATE
+                                            SET password_hash = COALESCE($8, "users".password_hash)
+                                            WHERE "users".outlet_id = EXCLUDED.outlet_id
                                             RETURNING id;
-                                        `, { bind: [baseUsername, uRow.full_name || baseUsername, uRow.role || 'ADMIN', uPwd, targetOutletId, uRow.mobile || null] });
+                                        `, { bind: [username, uRow.full_name || baseUsername, uRow.role || 'ADMIN',
+                                            uPwd ?? await unavailablePasswordHash(), targetOutletId, uRow.is_active ?? true,
+                                            uRow.mobile || null, uPwd] });
                                         if (inserted && inserted.length > 0) finalUserId = inserted[0].id;
                                     }
 
@@ -1549,69 +1559,6 @@ export const importBundle = async (req: Request, res: Response) => {
                         }
                     }
 
-                    // 4. Ensure at least one active ADMIN user exists for targetOutletId so user is never locked out
-                    try {
-                        const [existingAdmins] = await db.query(
-                            `SELECT id, username FROM "users" WHERE "outlet_id" = $1 AND "role" IN ('ADMIN', 'SUPER_ADMIN')`,
-                            { bind: [targetOutletId] }
-                        );
-                        const defaultPwd = admin_password || '1234';
-                        const adminHash = await bcrypt.hash(defaultPwd, 10);
-
-                        if (!existingAdmins || existingAdmins.length === 0) {
-                            const defaultUsername = `admin_${outletCode}`;
-                            await db.query(`
-                                INSERT INTO "users" (username, full_name, role, password_hash, outlet_id, is_active, created_at, updated_at)
-                                VALUES ($1, 'System Admin', 'ADMIN', $2, $3, true, NOW(), NOW())
-                                ON CONFLICT (username) DO UPDATE SET outlet_id = $3, password_hash = $2, role = 'ADMIN', is_active = true;
-                            `, { bind: [defaultUsername, adminHash, targetOutletId] });
-                        } else {
-                            await db.query(
-                                `UPDATE "users" SET "password_hash" = $1, "is_active" = true WHERE "outlet_id" = $2 AND "role" IN ('ADMIN', 'SUPER_ADMIN')`,
-                                { bind: [adminHash, targetOutletId] }
-                            );
-                        }
-
-                        // Always guarantee that 'famalth' and 'admin_${outletCode}' exist and are active for this outlet
-                        try {
-                            const [existingFamalth] = await db.query(
-                                `SELECT id, outlet_id FROM "users" WHERE "username" ILIKE 'famalth'`,
-                                { type: QueryTypes.SELECT }
-                            );
-                            if (!existingFamalth) {
-                                await db.query(`
-                                    INSERT INTO "users" (username, full_name, role, password_hash, outlet_id, is_active, mobile, created_at, updated_at)
-                                    VALUES ('famalth', 'famalth', 'ADMIN', $1, $2, true, '6395059482', NOW(), NOW())
-                                    ON CONFLICT (username) DO UPDATE SET outlet_id = $2, password_hash = $1, role = 'ADMIN', is_active = true;
-                                `, { bind: [adminHash, targetOutletId] });
-                            } else if (existingFamalth.outlet_id === targetOutletId) {
-                                await db.query(
-                                    `UPDATE "users" SET "password_hash" = $1, "is_active" = true WHERE "id" = $2`,
-                                    { bind: [adminHash, existingFamalth.id] }
-                                );
-                            } else {
-                                // Create outlet-specific famalth alias if global famalth belongs to another outlet
-                                const famalthAlias = `famalth_${outletCode.toLowerCase()}`;
-                                await db.query(`
-                                    INSERT INTO "users" (username, full_name, role, password_hash, outlet_id, is_active, mobile, created_at, updated_at)
-                                    VALUES ($1, 'famalth', 'ADMIN', $2, $3, true, '6395059482', NOW(), NOW())
-                                    ON CONFLICT (username) DO UPDATE SET outlet_id = $3, password_hash = $2, role = 'ADMIN', is_active = true;
-                                `, { bind: [famalthAlias, adminHash, targetOutletId] });
-                            }
-                        } catch (_) {}
-                    } catch (userEnsureErr: any) {
-                        console.warn(`[MIGRATION] Admin user ensure notice: ${userEnsureErr.message}`);
-                    }
-                }
-
-                // If admin_password was provided, update active admins in users table
-                if (admin_password && targetTableNames.includes('users')) {
-                    try {
-                        const newHash = await bcrypt.hash(admin_password, 10);
-                        await db.query(`UPDATE "users" SET "password_hash" = $1 WHERE "role" IN ('ADMIN', 'SUPER_ADMIN')`, {
-                            bind: [newHash]
-                        });
-                    } catch (_) {}
                 }
 
             } finally {
@@ -1758,15 +1705,13 @@ export const importBundle = async (req: Request, res: Response) => {
                 try {
                     const oldUserId = u.id;
                     const userCode = u.username || `admin_${outletCode.toLowerCase()}`;
-                    const hashedPassword = admin_password 
-                        ? await bcrypt.hash(admin_password, 10) 
-                        : (u.password_hash || u.password || await bcrypt.hash("admin@123", 10));
+                    const hashedPassword = await migratedPasswordHash(u, admin_password);
 
                     let userRec = await db.models.users.findOne({ where: { username: userCode } });
                     if (!userRec) {
                         userRec = await db.models.users.create({
                             username: userCode,
-                            password_hash: hashedPassword,
+                            password_hash: hashedPassword ?? await unavailablePasswordHash(),
                             role: u.role || 'ADMIN',
                             outlet_id: targetOutletId,
                             is_active: u.is_active !== undefined ? u.is_active : true,
@@ -1775,6 +1720,10 @@ export const importBundle = async (req: Request, res: Response) => {
                             mobile: u.mobile || null,
                             contact_email: u.contact_email ? u.contact_email.substring(0, 50) : (u.email ? u.email.substring(0, 50) : null),
                         });
+                    } else if (Number(userRec.outlet_id) !== Number(targetOutletId)) {
+                        continue;
+                    } else if (hashedPassword) {
+                        await userRec.update({ password_hash: hashedPassword });
                     }
 
                     if (oldUserId) userMap.set(oldUserId, userRec.id);

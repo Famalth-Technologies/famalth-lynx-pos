@@ -29,9 +29,12 @@ const stateCtrl = require('../controllers/system/state.controller');
 const backupController = require('../controllers/public/backup.controller');
 const syncDatabase = require('../modules/sheetService');
 const expiryCtrl = require('../controllers/inventory/expiry.controller');
+const archiveRecovery = require('../controllers/public/archiveRecovery');
 
 // Public endpoint for recovery flow (no login required).
-router.post('/backup/restore-local-enc', backupController.restoreFromLocalEnc);
+router.post('/backup/restore-archive/request-otp', archiveRecovery.requestArchiveOtp);
+router.post('/backup/restore-archive/verify-otp', archiveRecovery.verifyArchiveOtp);
+router.post('/backup/restore-local-enc', archiveRecovery.restoreAuthorizedArchive);
 
 router.use(auth, license('INVENTORY'));
 

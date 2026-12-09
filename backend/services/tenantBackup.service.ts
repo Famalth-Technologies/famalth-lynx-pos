@@ -6,17 +6,14 @@ import crypto from 'crypto';
 import { QueryTypes } from 'sequelize';
 import { runPostRestoreHealing } from '../utils/postRestoreHealing';
 import { MASTER_NATURAL_KEYS, findExistingMasterByNaturalKey } from '../utils/masterDedupe';
-const archiver = require('archiver');
 
 const rootDir = require('../utils/runtimeDataRoot')();
 const canonicalRootDir = path.basename(rootDir) === 'backend' ? path.dirname(rootDir) : rootDir;
 const BACKUP_BASE_DIR = path.join(canonicalRootDir, 'backups');
 
 const FAMBAK_MAGIC = Buffer.from('FAMBAK_SECURED_V3\n', 'utf8');
-const FAMBAK_SECRET = process.env.BACKUP_SECRET || 'my_super_secret_key';
-
-function getFambakKey(): Buffer {
-  return crypto.createHash('sha256').update(FAMBAK_SECRET).digest();
+function getFambakKey(secret = process.env.BACKUP_SECRET || 'my_super_secret_key'): Buffer {
+  return crypto.createHash('sha256').update(secret).digest();
 }
 
 /**
@@ -40,16 +37,18 @@ export function decryptFambakBuffer(inputBuffer: Buffer): string {
 
   // 1. Check for proprietary secured FAMBAK_SECURED_V3 header
   if (inputBuffer.length > FAMBAK_MAGIC.length + 16 && inputBuffer.subarray(0, FAMBAK_MAGIC.length).equals(FAMBAK_MAGIC)) {
-    try {
-      const iv = inputBuffer.subarray(FAMBAK_MAGIC.length, FAMBAK_MAGIC.length + 16);
-      const ciphertext = inputBuffer.subarray(FAMBAK_MAGIC.length + 16);
-      const key = getFambakKey();
-      const decipher = crypto.createDecipheriv('aes-256-cbc', key, iv);
-      const decryptedGz = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-      return zlib.gunzipSync(decryptedGz).toString('utf8');
-    } catch (secErr: any) {
-      throw new Error(`Failed to decrypt secured .fambak archive: ${secErr.message}. Ensure this backup was produced by Famalth Lynx.`);
+    const iv = inputBuffer.subarray(FAMBAK_MAGIC.length, FAMBAK_MAGIC.length + 16);
+    const ciphertext = inputBuffer.subarray(FAMBAK_MAGIC.length + 16);
+    const secrets = new Set([process.env.BACKUP_SECRET || 'my_super_secret_key', process.env.FAMBAK_RESTORE_SECRET]);
+    for (const secret of secrets) {
+      if (!secret) continue;
+      try {
+        const decipher = crypto.createDecipheriv('aes-256-cbc', getFambakKey(secret), iv);
+        const decryptedGz = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+        return zlib.gunzipSync(decryptedGz).toString('utf8');
+      } catch (_) {}
     }
+    throw new Error('Could not open the .fambak archive. Check that Local Server has the backup source encryption key and the file is intact.');
   }
 
   // 2. Check for standard gzip (magic bytes 0x1f, 0x8b) for seamless backward compatibility
@@ -1003,274 +1002,6 @@ export class TenantBackupService {
       totalRecords,
       sizeBytes: compressedBuffer.length,
       checksum,
-    };
-  }
-
-  /**
-   * 7. Restore Complete System Backup
-   */
-  public static async restoreSystemBackup(activeDb: any, fileBuffer: Buffer): Promise<{ success: boolean; totalRecordsRestored: number; tablesRestored: string[] }> {
-    let jsonText: string;
-    try {
-      jsonText = zlib.gunzipSync(fileBuffer).toString('utf8');
-    } catch {
-      jsonText = fileBuffer.toString('utf8');
-    }
-
-    const payload = JSON.parse(jsonText);
-    const tables = payload.tables || {};
-    let totalRecordsRestored = 0;
-    const tablesRestored: string[] = [];
-
-    await activeDb.transaction(async (t: any) => {
-      for (const [tbl, rows] of Object.entries(tables)) {
-        if (!Array.isArray(rows) || rows.length === 0) continue;
-        for (const row of rows as any[]) {
-          const cols = Object.keys(row);
-          const colList = cols.map((c) => `"${c}"`).join(', ');
-          const valPlaceholders = cols.map((_, idx) => `$${idx + 1}`).join(', ');
-          const values = Object.values(row);
-
-          try {
-            await activeDb.query(
-              `INSERT INTO "${tbl}" (${colList}) VALUES (${valPlaceholders}) ON CONFLICT DO NOTHING;`,
-              { bind: values, transaction: t }
-            );
-            totalRecordsRestored++;
-          } catch (_) {}
-        }
-        tablesRestored.push(tbl);
-      }
-    });
-
-    return {
-      success: true,
-      totalRecordsRestored,
-      tablesRestored,
-    };
-  }
-
-  /**
-   * 8. Enterprise Professional Complete System Backup (.zip)
-   * Packages:
-   *  1. manifest.json (metadata, checksum, system info)
-   *  2. database.json (complete records for all 35+ tables)
-   *  3. database.sql (standard SQL script for raw psql restore)
-   *  4. uploads/ (all media, invoices, prescription scans, product images)
-   */
-  public static async createEnterpriseZipBackup(
-    activeDb: any,
-    includeUploads: boolean = true
-  ): Promise<{ filename: string; filePath: string; totalRecords: number; sizeBytes: number; downloadUrl: string }> {
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const filename = `famalth-enterprise-backup-${timestamp}.zip`;
-    const filePath = path.join(BACKUP_BASE_DIR, filename);
-
-    await fsPromises.mkdir(BACKUP_BASE_DIR, { recursive: true });
-
-    const allTables = [
-      'outlets', 'system_settings', 'item_master', 'batches', 'stock_locations',
-      'item_modifiers', 'item_boms', 'customers', 'sales_headers', 'sales_items',
-      'restaurant_tables', 'table_reservations', 'kot_headers', 'kot_items',
-      'purchase_orders', 'purchase_order_items', 'goods_receipts', 'goods_receipt_items',
-      'supplier_master', 'supplier_bills', 'supplier_payments', 'clinic_appointments',
-      'hr_employees', 'hr_attendance_punches', 'hr_biometric_devices', 'expenses',
-      'accounting_vouchers', 'voucher_lines', 'bank_accounts', 'cash_ledger',
-      'stock_ledger', 'milk_subscriptions', 'milk_subscription_consumptions', 'user_notes',
-      'users'
-    ];
-
-    const exportPayload: Record<string, any[]> = {};
-    let totalRecords = 0;
-    let sqlScript = `-- FAMALTH ENTERPRISE POSTGRESQL COMPLETE DUMP\n-- Generated: ${new Date().toISOString()}\n\nBEGIN;\n`;
-
-    for (const tbl of allTables) {
-      try {
-        const rows: any = await activeDb.query(`SELECT * FROM "${tbl}";`, { type: QueryTypes.SELECT }).catch(() => []);
-        const rowList = Array.isArray(rows) ? rows : (rows?.[0] || []);
-        exportPayload[tbl] = rowList;
-        totalRecords += rowList.length;
-
-        if (rowList.length > 0) {
-          sqlScript += `\n-- Table: ${tbl} (${rowList.length} rows)\n`;
-          for (const row of rowList) {
-            const cols = Object.keys(row).map(c => `"${c}"`).join(', ');
-            const vals = Object.values(row).map(v => {
-              if (v === null || v === undefined) return 'NULL';
-              if (typeof v === 'number' || typeof v === 'boolean') return v;
-              if (typeof v === 'object') return `'${JSON.stringify(v).replace(/'/g, "''")}'`;
-              return `'${String(v).replace(/'/g, "''")}'`;
-            }).join(', ');
-            sqlScript += `INSERT INTO "${tbl}" (${cols}) VALUES (${vals}) ON CONFLICT DO NOTHING;\n`;
-          }
-        }
-      } catch (_) {
-        exportPayload[tbl] = [];
-      }
-    }
-    sqlScript += `\nCOMMIT;\n`;
-
-    const manifest = {
-      format: 'FAMALTH_ENTERPRISE_SYSTEM_BACKUP_V1',
-      version: '1.0.0',
-      backup_type: 'FULL_SYSTEM_AND_UPLOADS',
-      created_at: new Date().toISOString(),
-      generator: 'Famalth Enterprise Master Control Plane',
-      system: {
-        node_version: process.version,
-        database: 'PostgreSQL',
-      },
-      tables_count: allTables.length,
-      total_records: totalRecords,
-      includes_uploads: includeUploads,
-    };
-
-    // Build the ZIP archive stream using archiver
-    await new Promise<void>((resolve, reject) => {
-      const output = fs.createWriteStream(filePath);
-      const archive = archiver('zip', {
-        zlib: { level: 9 },
-      });
-
-      output.on('close', () => resolve());
-      archive.on('error', (err: any) => reject(err));
-
-      archive.pipe(output);
-
-      // 1. Add manifest.json
-      archive.append(JSON.stringify(manifest, null, 2), { name: 'manifest.json' });
-
-      // 2. Add database.json
-      archive.append(JSON.stringify({ manifest, tables: exportPayload }, null, 2), { name: 'database.json' });
-
-      // 3. Add database.sql
-      archive.append(sqlScript, { name: 'database.sql' });
-
-      // 4. Add uploads directory if requested and exists
-      if (includeUploads) {
-        const uploadsDir = path.join(canonicalRootDir, 'uploads');
-        if (fs.existsSync(uploadsDir)) {
-          archive.directory(uploadsDir, 'uploads');
-        }
-        const backendUploadsDir = path.join(canonicalRootDir, 'backend', 'uploads');
-        if (fs.existsSync(backendUploadsDir)) {
-          archive.directory(backendUploadsDir, 'backend_uploads');
-        }
-      }
-
-      archive.finalize();
-    });
-
-    const stat = await fsPromises.stat(filePath);
-
-    return {
-      filename,
-      filePath,
-      totalRecords,
-      sizeBytes: stat.size,
-      downloadUrl: `/api/backup/download/${encodeURIComponent(filename)}`,
-    };
-  }
-
-  /**
-   * 9. Restore Enterprise Complete System Backup (.zip or .posbak)
-   */
-  public static async restoreEnterpriseZipBackup(
-    activeDb: any,
-    fileBuffer: Buffer,
-    filename: string
-  ): Promise<{ success: boolean; totalRecordsRestored: number; tablesRestored: string[]; uploadsRestored: boolean }> {
-    const isZip = filename.toLowerCase().endsWith('.zip') || (fileBuffer.length > 4 && fileBuffer[0] === 0x50 && fileBuffer[1] === 0x4B);
-
-    if (!isZip) {
-      // Fallback to POSBAK / GZIP handler
-      const res = await this.restoreSystemBackup(activeDb, fileBuffer);
-      return {
-        ...res,
-        uploadsRestored: false,
-      };
-    }
-
-    // Extract ZIP archive in-memory using unzipper
-    const unzipper = require('unzipper');
-    const directory = await unzipper.Open.buffer(fileBuffer);
-
-    let databaseJsonText = '';
-    let uploadsRestored = false;
-
-    for (const file of directory.files) {
-      if (file.path === 'database.json') {
-        databaseJsonText = (await file.buffer()).toString('utf8');
-      } else if (file.path.startsWith('uploads/')) {
-        const relPath = file.path;
-        const destPath = path.join(canonicalRootDir, relPath);
-        if (file.type === 'Directory') {
-          await fsPromises.mkdir(destPath, { recursive: true });
-        } else {
-          await fsPromises.mkdir(path.dirname(destPath), { recursive: true });
-          const content = await file.buffer();
-          await fsPromises.writeFile(destPath, content);
-          uploadsRestored = true;
-        }
-      }
-    }
-
-    if (!databaseJsonText) {
-      throw new Error('Invalid enterprise backup ZIP: database.json not found inside archive.');
-    }
-
-    const dbPayload = JSON.parse(databaseJsonText);
-    const tables = dbPayload.tables || {};
-    let totalRecordsRestored = 0;
-    const tablesRestored: string[] = [];
-
-    await activeDb.transaction(async (t: any) => {
-      for (const [tbl, rows] of Object.entries(tables)) {
-        if (!Array.isArray(rows) || rows.length === 0) continue;
-        for (const row of rows as any[]) {
-          const cols = Object.keys(row);
-          const colList = cols.map((c) => `"${c}"`).join(', ');
-          const valPlaceholders = cols.map((_, idx) => `$${idx + 1}`).join(', ');
-          const values = Object.values(row);
-
-          try {
-            await activeDb.query(
-              `INSERT INTO "${tbl}" (${colList}) VALUES (${valPlaceholders}) ON CONFLICT DO NOTHING;`,
-              { bind: values, transaction: t }
-            );
-            totalRecordsRestored++;
-          } catch (_) {}
-        }
-        tablesRestored.push(tbl);
-      }
-
-      // Reset serial sequence counters
-      try {
-        await activeDb.query(`
-          DO $$
-          DECLARE
-            r RECORD;
-          BEGIN
-            FOR r IN (
-              SELECT c.table_name, c.column_name, pg_get_serial_sequence(c.table_name, c.column_name) AS seq_name
-              FROM information_schema.columns c
-              WHERE c.table_schema = 'public' AND pg_get_serial_sequence(c.table_name, c.column_name) IS NOT NULL
-            ) LOOP
-              EXECUTE format('SELECT setval(''%s'', COALESCE((SELECT MAX(%I) FROM %I), 1), true)', r.seq_name, r.column_name, r.table_name);
-            END LOOP;
-          END $$;
-        `, { transaction: t });
-      } catch (_) {}
-    });
-
-    // Run post-restore database schema healing, migrations and reset cloud backup to OFF
-    await runPostRestoreHealing(activeDb);
-
-    return {
-      success: true,
-      totalRecordsRestored,
-      tablesRestored,
-      uploadsRestored,
     };
   }
 

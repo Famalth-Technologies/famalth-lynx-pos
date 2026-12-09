@@ -125,6 +125,7 @@ app.use('/uploads', express.static(path.join(rootDir, 'uploads')));
 app.use('/storage', express.static(path.join(rootDir, 'storage')));
 
 let schemaReady = false;
+const bundledPostgres = process.env.FAMALTH_BUNDLED_POSTGRES === 'true' && Boolean(process.env.DB_DATABASE);
 
 // health
 app.get('/health', async (req: Request, res: Response) => {
@@ -150,7 +151,7 @@ app.get('/health', async (req: Request, res: Response) => {
             const configPath = path.join(rootDir, 'config.enc');
             const sysConfigPath = path.join(rootDir, 'sysConfig.enc');
 
-            if (!fs.existsSync(configPath)) {
+            if (!bundledPostgres && !fs.existsSync(configPath)) {
                 return res.json({ success: false, action: 'RECOVER_CONFIG', message: "Configuration missing." });
             }
 
@@ -223,7 +224,7 @@ if (isCloudMode) {
     try {
         const configPath = path.join(rootDir, 'config.enc');
 
-        if (!process.env.DATABASE_URL && !process.env.DB_HOST && !fs.existsSync(configPath)) {
+        if (!bundledPostgres && !process.env.DATABASE_URL && !process.env.DB_HOST && !fs.existsSync(configPath)) {
             console.log('⚠️ [SYSTEM] config.enc is missing and cloud DB not set. Skipping database boot.');
             console.log('🛡️ [SYSTEM] Server entering Recovery Mode.');
             return;
@@ -971,6 +972,8 @@ function gracefulShutdown(signal: string) {
         }
         process.exit(0);
     });
+    // Node 18 leaves idle keep-alive sockets open when the HTTP listener closes.
+    server.closeIdleConnections?.();
 
     // Force exit after 10 seconds if shutdown hangs
     setTimeout(() => {
@@ -981,5 +984,13 @@ function gracefulShutdown(signal: string) {
 
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
 process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+if (process.env.FAMALTH_SERVER_LAUNCHER === 'true') {
+    const commands = require('readline').createInterface({ input: process.stdin });
+    commands.on('line', (line: string) => {
+        if (line !== 'stop') return;
+        commands.close();
+        gracefulShutdown('launcher');
+    });
+}
 
 export default app;
