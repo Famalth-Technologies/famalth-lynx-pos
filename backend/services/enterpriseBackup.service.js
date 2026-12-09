@@ -151,17 +151,62 @@ async function createCompleteBackup(activeDb, backupDir, root, includeUploads) {
         await promises_1.default.rm(temp, { recursive: true, force: true });
     }
 }
-async function installServerFiles(item) {
+async function mountedDirectories() {
+    if (process.platform !== 'linux')
+        return [];
+    const mountInfo = await promises_1.default.readFile('/proc/self/mountinfo', 'utf8');
+    return mountInfo.trimEnd().split('\n').map(line => line.split(' ')[4].replace(/\\([0-7]{3})/g, (_, code) => String.fromCharCode(parseInt(code, 8))));
+}
+async function installServerFiles(item, entries, mounts) {
     if (item.inPlace) {
         await promises_1.default.mkdir(item.original);
-        for (const name of await promises_1.default.readdir(item.target)) {
-            if (name === path_1.default.basename(item.work))
+        const existing = await promises_1.default.readdir(item.target);
+        const incoming = new Set(fs_1.default.existsSync(item.stage) ? await promises_1.default.readdir(item.stage) : []);
+        const realTarget = await promises_1.default.realpath(item.target);
+        for (const name of existing) {
+            if (name === path_1.default.basename(item.work) && path_1.default.dirname(item.work) === item.target)
                 continue;
-            await promises_1.default.rename(path_1.default.join(item.target, name), path_1.default.join(item.original, name));
-            item.moved.push(name);
+            const target = path_1.default.join(item.target, name);
+            const stage = path_1.default.join(item.stage, name);
+            const realChild = path_1.default.join(realTarget, name);
+            const containsMount = mounts.some(mount => mount === realChild || mount.startsWith(realChild + path_1.default.sep));
+            if (!containsMount) {
+                try {
+                    await promises_1.default.rename(target, path_1.default.join(item.original, name));
+                    item.moved.push(name);
+                    continue;
+                }
+                catch (error) {
+                    if (error.code !== 'EXDEV' && error.code !== 'EBUSY')
+                        throw error;
+                }
+            }
+            if (!(await promises_1.default.lstat(target)).isDirectory() ||
+                (incoming.has(name) && !(await promises_1.default.lstat(stage)).isDirectory())) {
+                throw new Error(`Cannot replace mounted path with a file: ${target}`);
+            }
+            const work = await promises_1.default.mkdtemp(path_1.default.join(target, '.famalth-restore-'));
+            const nested = {
+                target, stage, work, original: path_1.default.join(work, 'previous'), directory: true,
+                swapped: false, hadOriginal: false, inPlace: true, moved: [], installed: [],
+            };
+            entries.push(nested);
+            await installServerFiles(nested, entries, mounts);
+            incoming.delete(name);
         }
-        for (const name of await promises_1.default.readdir(item.stage)) {
-            await promises_1.default.rename(path_1.default.join(item.stage, name), path_1.default.join(item.target, name));
+        for (const name of incoming) {
+            const source = path_1.default.join(item.stage, name);
+            const destination = path_1.default.join(item.target, name);
+            try {
+                await promises_1.default.rename(source, destination);
+            }
+            catch (error) {
+                if (error.code !== 'EXDEV')
+                    throw error;
+                const localCopy = path_1.default.join(item.work, 'incoming');
+                await promises_1.default.cp(source, localCopy, { recursive: true, force: false, errorOnExist: true });
+                await promises_1.default.rename(localCopy, destination);
+            }
             item.installed.push(name);
         }
         return;
@@ -178,7 +223,7 @@ async function installServerFiles(item) {
 async function rollBackServerFiles(item) {
     if (item.inPlace) {
         for (const name of item.installed) {
-            await promises_1.default.rename(path_1.default.join(item.target, name), path_1.default.join(item.stage, name));
+            await promises_1.default.rm(path_1.default.join(item.target, name), { recursive: true, force: true });
         }
         for (const name of item.moved) {
             await promises_1.default.rename(path_1.default.join(item.original, name), path_1.default.join(item.target, name));
@@ -325,8 +370,10 @@ async function restoreCompleteBackup(activeDb, archivePath, root) {
         await buildRestoreScript(nativeSql, sql, restrictKey, prepare, verify);
         if (manifest.includes_uploads)
             await stageServerFiles(root, archive.files, entries);
-        for (const item of entries)
-            await installServerFiles(item);
+        const mounts = entries.length > 0 ? await mountedDirectories() : [];
+        // Nested mount entries join the rollback list, but are installed by their parent.
+        for (const item of entries.slice())
+            await installServerFiles(item, entries, mounts);
         await postgresTool('psql', [
             '-X', '--set=ON_ERROR_STOP=1', '--pset=pager=off', '--no-password', '--file', sql,
         ], db);

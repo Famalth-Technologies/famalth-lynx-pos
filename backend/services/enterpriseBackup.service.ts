@@ -163,16 +163,59 @@ type StagedContent = {
   inPlace: boolean; moved: string[]; installed: string[];
 };
 
-async function installServerFiles(item: StagedContent) {
+async function mountedDirectories() {
+  if (process.platform !== 'linux') return [];
+  const mountInfo = await fsp.readFile('/proc/self/mountinfo', 'utf8');
+  return mountInfo.trimEnd().split('\n').map(line =>
+    line.split(' ')[4].replace(/\\([0-7]{3})/g, (_, code) => String.fromCharCode(parseInt(code, 8))),
+  );
+}
+
+async function installServerFiles(item: StagedContent, entries: StagedContent[], mounts: string[]) {
   if (item.inPlace) {
     await fsp.mkdir(item.original);
-    for (const name of await fsp.readdir(item.target)) {
-      if (name === path.basename(item.work)) continue;
-      await fsp.rename(path.join(item.target, name), path.join(item.original, name));
-      item.moved.push(name);
+    const existing = await fsp.readdir(item.target);
+    const incoming = new Set(fs.existsSync(item.stage) ? await fsp.readdir(item.stage) : []);
+    const realTarget = await fsp.realpath(item.target);
+    for (const name of existing) {
+      if (name === path.basename(item.work) && path.dirname(item.work) === item.target) continue;
+      const target = path.join(item.target, name);
+      const stage = path.join(item.stage, name);
+      const realChild = path.join(realTarget, name);
+      const containsMount = mounts.some(mount => mount === realChild || mount.startsWith(realChild + path.sep));
+      if (!containsMount) {
+        try {
+          await fsp.rename(target, path.join(item.original, name));
+          item.moved.push(name);
+          continue;
+        } catch (error: any) {
+          if (error.code !== 'EXDEV' && error.code !== 'EBUSY') throw error;
+        }
+      }
+      if (!(await fsp.lstat(target)).isDirectory() ||
+          (incoming.has(name) && !(await fsp.lstat(stage)).isDirectory())) {
+        throw new Error(`Cannot replace mounted path with a file: ${target}`);
+      }
+      const work = await fsp.mkdtemp(path.join(target, '.famalth-restore-'));
+      const nested: StagedContent = {
+        target, stage, work, original: path.join(work, 'previous'), directory: true,
+        swapped: false, hadOriginal: false, inPlace: true, moved: [], installed: [],
+      };
+      entries.push(nested);
+      await installServerFiles(nested, entries, mounts);
+      incoming.delete(name);
     }
-    for (const name of await fsp.readdir(item.stage)) {
-      await fsp.rename(path.join(item.stage, name), path.join(item.target, name));
+    for (const name of incoming) {
+      const source = path.join(item.stage, name);
+      const destination = path.join(item.target, name);
+      try {
+        await fsp.rename(source, destination);
+      } catch (error: any) {
+        if (error.code !== 'EXDEV') throw error;
+        const localCopy = path.join(item.work, 'incoming');
+        await fsp.cp(source, localCopy, { recursive: true, force: false, errorOnExist: true });
+        await fsp.rename(localCopy, destination);
+      }
       item.installed.push(name);
     }
     return;
@@ -191,7 +234,7 @@ async function installServerFiles(item: StagedContent) {
 async function rollBackServerFiles(item: StagedContent) {
   if (item.inPlace) {
     for (const name of item.installed) {
-      await fsp.rename(path.join(item.target, name), path.join(item.stage, name));
+      await fsp.rm(path.join(item.target, name), { recursive: true, force: true });
     }
     for (const name of item.moved) {
       await fsp.rename(path.join(item.original, name), path.join(item.target, name));
@@ -335,7 +378,9 @@ export async function restoreCompleteBackup(activeDb: any, archivePath: string, 
     await buildRestoreScript(nativeSql, sql, restrictKey, prepare, verify);
 
     if (manifest.includes_uploads) await stageServerFiles(root, archive.files, entries);
-    for (const item of entries) await installServerFiles(item);
+    const mounts = entries.length > 0 ? await mountedDirectories() : [];
+    // Nested mount entries join the rollback list, but are installed by their parent.
+    for (const item of entries.slice()) await installServerFiles(item, entries, mounts);
     await postgresTool('psql', [
       '-X', '--set=ON_ERROR_STOP=1', '--pset=pager=off', '--no-password', '--file', sql,
     ], db);
