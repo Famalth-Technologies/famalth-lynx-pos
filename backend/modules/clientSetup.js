@@ -4,6 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.initClient = initClient;
+exports.restoreLocalStateAfterLogin = restoreLocalStateAfterLogin;
 const os_1 = __importDefault(require("os"));
 const fs_1 = __importDefault(require("fs"));
 const path_1 = __importDefault(require("path"));
@@ -92,7 +93,28 @@ async function initClient(config, outlet) {
         clientIndex = clients.length - 1;
         needsSave = true;
     }
+    if (needsSave) {
+        try {
+            const dataStr = JSON.stringify(clients, null, 2);
+            fs_1.default.writeFileSync(CLIENT_FILE, dataStr);
+            const backendClientFile = path_1.default.join(rootDir, "backend", "client.json");
+            if (backendClientFile !== CLIENT_FILE && fs_1.default.existsSync(path_1.default.dirname(backendClientFile))) {
+                try {
+                    fs_1.default.writeFileSync(backendClientFile, dataStr);
+                }
+                catch (_) { }
+            }
+            logToFile(`[INIT] Local configuration updated successfully.`);
+        }
+        catch (err) {
+            logToFile(`[INIT] Failed to persist local configuration: ${err.message}`, true);
+        }
+    }
+
     // Fetch synchronization state specific to this outlet
+    if (!Object.hasOwn((0, syncTracker_1.getAllSyncStates)(), client.outlet_code)) {
+        (0, syncTracker_1.updateSyncState)(client.outlet_code, 'folder_created', false);
+    }
     const syncState = (0, syncTracker_1.getSyncState)(client.outlet_code);
     // 3. Task: Create Cloud Directory
     if (!syncState.folder_created || !client.folderId) {
@@ -104,7 +126,6 @@ async function initClient(config, outlet) {
                 clients[clientIndex] = client;
                 (0, syncTracker_1.updateSyncState)(client.outlet_code, 'folder_created', true);
                 fs_1.default.writeFileSync(CLIENT_FILE, JSON.stringify(clients, null, 2));
-                needsSave = false;
                 logToFile(`[INIT] Directory allocated. ID: ${client.folderId}`);
             }
         }
@@ -149,23 +170,19 @@ async function initClient(config, outlet) {
             logToFile(`[INIT] Configuration upload failed: ${err.message}`, true);
         }
     }
-    if (needsSave) {
-        try {
-            const dataStr = JSON.stringify(clients, null, 2);
-            fs_1.default.writeFileSync(CLIENT_FILE, dataStr);
-            const backendClientFile = path_1.default.join(rootDir, "backend", "client.json");
-            if (backendClientFile !== CLIENT_FILE && fs_1.default.existsSync(path_1.default.dirname(backendClientFile))) {
-                try {
-                    fs_1.default.writeFileSync(backendClientFile, dataStr);
-                }
-                catch (_) { }
-            }
-            logToFile(`[INIT] Local configuration updated successfully.`);
-        }
-        catch (err) {
-            logToFile(`[INIT] Failed to persist local configuration: ${err.message}`, true);
-        }
-    }
     return client;
+}
+// Serialize local recovery so simultaneous POS logins do not create duplicate records.
+let localInitialization = Promise.resolve();
+function restoreLocalStateAfterLogin(outlet) {
+    if (process.platform !== 'win32' || process.env.DATABASE_URL || process.env.DB_HOST ||
+        process.env.IS_CLOUD === 'true' || !outlet?.outlet_code)
+        return;
+    localInitialization = localInitialization.then(async () => {
+        if (fs_1.default.existsSync(CLIENT_FILE) && Object.hasOwn((0, syncTracker_1.getAllSyncStates)(), outlet.outlet_code))
+            return;
+        const loadConfig = require('../utils/decryptConfig');
+        await initClient(loadConfig(), outlet);
+    }).catch((error) => logToFile('Could not restore local outlet state: ' + error.message, true));
 }
 exports.default = { initClient };

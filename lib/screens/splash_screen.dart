@@ -117,7 +117,17 @@ class _SplashScreenState extends State<SplashScreen> {
       return;
     }
 
-    final health = await checkServer();
+    var health = await checkServer();
+    final startupWait = Stopwatch()..start();
+    while (mounted &&
+        ((health.action == 'STARTING' && startupWait.elapsed < const Duration(seconds: 30)) ||
+            (AppConfig.isLocalServer &&
+                health.action == 'SERVER_DOWN' &&
+                startupWait.elapsed < const Duration(seconds: 6)))) {
+      await Future<void>.delayed(const Duration(seconds: 1));
+      if (!mounted) return;
+      health = await checkServer();
+    }
 
     if (!mounted) return;
     if (AppConfig.isStorePackage && health.action != 'OK') {
@@ -137,6 +147,9 @@ class _SplashScreenState extends State<SplashScreen> {
         break;
       case 'FULL_RECOVERY':
         _navigate(FullRecoveryScreen(message: health.message));
+        break;
+      case 'STARTING':
+        _navigate(ServerErrorScreen(serverMessage: health.message));
         break;
       case 'SERVER_DOWN':
       default:

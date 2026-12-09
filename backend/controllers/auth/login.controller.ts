@@ -5,7 +5,7 @@ const jwt = require('../../utils/jwt.util');
 const audit = require('../../services/audit.service');
 const { verifyLicenseOnline } = require('../public/licenseManager');
 const { touchClient } = require("../../modules/sheetService");
-const { internalCheckOutlet } = require("../public/outlet.controller");
+const { restoreLocalStateAfterLogin } = require("../../modules/clientSetup");
 const { sendOtpEmail } = require('../../modules/emailService');
 const { resolveBusinessModule } = require('../../utils/moduleHelper');
 
@@ -216,6 +216,7 @@ exports.login = async (req, res, next) => {
             ? parseFloat(user.max_discount_percent)
             : (ROLE_MAX_DISCOUNTS[user.role] || 10.0);
 
+        restoreLocalStateAfterLogin(currentOutlet);
         res.json({
             success: true,
             license_status: licenseState,
@@ -838,6 +839,7 @@ exports.pinLogin = async (req: any, res: any) => {
             attributes: ['property_name']
         });
 
+        restoreLocalStateAfterLogin(currentOutlet);
         return res.json({
             success: true,
             license_status: licenseState,
@@ -990,6 +992,7 @@ exports.loginWithQrToken = async (req: any, res: any) => {
             attributes: ['property_name', 'logo_path']
         }).catch(() => null);
 
+        restoreLocalStateAfterLogin(currentOutlet);
         return res.json({
             success: true,
             message: `Welcome, ${user.full_name || user.username}!`,

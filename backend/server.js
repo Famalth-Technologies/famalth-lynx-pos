@@ -122,6 +122,8 @@ app.use((0, cors_1.default)({
 }));
 app.use('/uploads', express_1.default.static(path_1.default.join(rootDir, 'uploads')));
 app.use('/storage', express_1.default.static(path_1.default.join(rootDir, 'storage')));
+let schemaReady = false;
+
 // health
 app.get('/health', async (req, res) => {
     try {
@@ -148,6 +150,9 @@ app.get('/health', async (req, res) => {
             if (!fs_1.default.existsSync(configPath)) {
                 return res.json({ success: false, action: 'RECOVER_CONFIG', message: "Configuration missing." });
             }
+            if (!schemaReady) {
+                return res.json({ success: false, action: 'STARTING', message: 'The server is preparing the database.' });
+            }
             try {
                 const config = (0, decryptConfig_1.default)();
                 const testDb = new sequelize_1.Sequelize(config.db_database, config.db_user, config.db_password, {
@@ -168,6 +173,9 @@ app.get('/health', async (req, res) => {
             }
         }
         else {
+            if (!schemaReady) {
+                return res.json({ success: false, action: 'STARTING', message: 'The server is preparing the database.' });
+            }
             try {
                 await propertyDb.authenticate();
             }
@@ -634,6 +642,7 @@ else {
             console.warn('⚠️ Failed to verify accounting tables:', accErr.message);
         }
         await (0, migrationRunner_1.default)(propertyDb);
+        schemaReady = true;
         console.log('✅ Database migrations complete');
         // Note: Model sync disabled to prevent duplicate PostgreSQL constraint index generation. Database migrations manage table schema.
         // await propertyDb.sync({ alter: false });

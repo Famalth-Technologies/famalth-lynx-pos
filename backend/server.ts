@@ -124,6 +124,8 @@ app.use(cors({
 app.use('/uploads', express.static(path.join(rootDir, 'uploads')));
 app.use('/storage', express.static(path.join(rootDir, 'storage')));
 
+let schemaReady = false;
+
 // health
 app.get('/health', async (req: Request, res: Response) => {
     try {
@@ -152,6 +154,9 @@ app.get('/health', async (req: Request, res: Response) => {
                 return res.json({ success: false, action: 'RECOVER_CONFIG', message: "Configuration missing." });
             }
 
+            if (!schemaReady) {
+                return res.json({ success: false, action: 'STARTING', message: 'The server is preparing the database.' });
+            }
             try {
                 const config = loadConfig();
                 const testDb = new Sequelize(config.db_database, config.db_user, config.db_password, {
@@ -172,6 +177,9 @@ app.get('/health', async (req: Request, res: Response) => {
                 return res.json({ success: false, action: 'AUTO_REINSTALL', message: "System files missing." });
             }
         } else {
+            if (!schemaReady) {
+                return res.json({ success: false, action: 'STARTING', message: 'The server is preparing the database.' });
+            }
             try {
                 await propertyDb.authenticate();
             } catch (dbError) {
@@ -643,6 +651,7 @@ if (isCloudMode) {
         }
 
         await runMigrations(propertyDb);
+        schemaReady = true;
 
         console.log('✅ Database migrations complete');
         // Note: Model sync disabled to prevent duplicate PostgreSQL constraint index generation. Database migrations manage table schema.
