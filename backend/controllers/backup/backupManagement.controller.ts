@@ -147,9 +147,9 @@ export class BackupManagementController {
   public static async createTenantBackup(req: Request, res: Response) {
     try {
       const activeDb = (req as any).propertyDb;
-      const outletId = Number(req.body?.outletId || (req as any).outlet_id || req.user?.outlet_id || 1);
-      const outletCode = String(req.body?.outletCode || (req as any).outlet_code || req.user?.outlet_code || `OUT_${outletId}`);
-      const outletMeta = (req as any).outlet || {};
+      const outletMeta = req.outlet;
+      const outletId = Number(outletMeta?.id);
+      const outletCode = String(outletMeta?.outlet_code || outletMeta?.code || `OUT_${outletId}`);
 
       BackupManagementController.invalidateStatsCache();
       const result = await TenantBackupService.createTenantBackup(activeDb, outletId, outletCode, outletMeta);

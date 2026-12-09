@@ -1050,6 +1050,7 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
   }
 
   Future<void> _downloadBackupFile(String downloadRelativeOrAbsoluteUrl, String defaultFilename) async {
+    HttpClient? downloadClient;
     try {
       final token = await ControlPlaneStorage.getToken();
       final serverBase = AppConfig.baseUrl.replaceAll(RegExp(r'/+$'), '');
@@ -1095,7 +1096,7 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
           );
         }
 
-        final client = HttpClient();
+        final client = downloadClient = HttpClient();
         final request = await client.getUrl(Uri.parse(fullUrl));
         if (token != null && token.isNotEmpty) {
           request.headers.set('Authorization', 'Bearer $token');
@@ -1131,9 +1132,21 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
           );
           return;
         }
+        await response.drain<void>();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Backup download failed (HTTP ${response.statusCode}).'),
+              backgroundColor: Colors.red,
+            ),
+          );
+        }
+        return;
       }
     } catch (e) {
       debugPrint('Direct file download error: $e');
+    } finally {
+      downloadClient?.close();
     }
 
     // Fallback: Launch in external browser

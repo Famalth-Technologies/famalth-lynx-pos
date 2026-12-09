@@ -812,9 +812,14 @@ export class TenantBackupService {
     }
 
     // 2. Direct Outlet Isolated Storage Check (storage/outlets/<outletCode>/backups)
-    if (outletCode && outletCode !== 'ALL') {
+    // Console downloads have no selected outlet. Read it from the generated .posbak name for enterprise admins only.
+    const exportOutletCode = isSuperAdmin
+      ? /^tenant_backup_([a-z0-9_-]+)_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.posbak$/i.exec(sanitized)?.[1]
+      : undefined;
+    for (const code of new Set([outletCode, exportOutletCode])) {
+      if (!code || code === 'ALL') continue;
       try {
-        const tenantPaths = StorageQuotaService.getTenantStoragePaths(outletCode);
+        const tenantPaths = StorageQuotaService.getTenantStoragePaths(code);
         const tenantCandidate = path.join(tenantPaths.backupsDir, sanitized);
         if (fs.existsSync(tenantCandidate)) return tenantCandidate;
       } catch (_) {}
