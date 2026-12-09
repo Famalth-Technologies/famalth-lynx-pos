@@ -151,6 +151,45 @@ async function createCompleteBackup(activeDb, backupDir, root, includeUploads) {
         await promises_1.default.rm(temp, { recursive: true, force: true });
     }
 }
+async function installServerFiles(item) {
+    if (item.inPlace) {
+        await promises_1.default.mkdir(item.original);
+        for (const name of await promises_1.default.readdir(item.target)) {
+            if (name === path_1.default.basename(item.work))
+                continue;
+            await promises_1.default.rename(path_1.default.join(item.target, name), path_1.default.join(item.original, name));
+            item.moved.push(name);
+        }
+        for (const name of await promises_1.default.readdir(item.stage)) {
+            await promises_1.default.rename(path_1.default.join(item.stage, name), path_1.default.join(item.target, name));
+            item.installed.push(name);
+        }
+        return;
+    }
+    if (fs_1.default.existsSync(item.target)) {
+        await promises_1.default.rename(item.target, item.original);
+        item.hadOriginal = true;
+    }
+    if (fs_1.default.existsSync(item.stage)) {
+        await promises_1.default.rename(item.stage, item.target);
+        item.swapped = true;
+    }
+}
+async function rollBackServerFiles(item) {
+    if (item.inPlace) {
+        for (const name of item.installed) {
+            await promises_1.default.rename(path_1.default.join(item.target, name), path_1.default.join(item.stage, name));
+        }
+        for (const name of item.moved) {
+            await promises_1.default.rename(path_1.default.join(item.original, name), path_1.default.join(item.target, name));
+        }
+        return;
+    }
+    if (item.swapped)
+        await promises_1.default.rm(item.target, { recursive: true, force: true });
+    if (item.hadOriginal)
+        await promises_1.default.rename(item.original, item.target);
+}
 async function buildRestoreScript(dumpSql, output, key, prepare, verify) {
     const file = await promises_1.default.open(dumpSql, 'r');
     let size;
@@ -190,9 +229,14 @@ async function stageServerFiles(root, files, entries) {
     const staged = new Map();
     for (const [name, { target, directory }] of serverFiles(root)) {
         await promises_1.default.mkdir(path_1.default.dirname(target), { recursive: true });
-        const work = await promises_1.default.mkdtemp(path_1.default.join(path_1.default.dirname(target), '.famalth-restore-'));
+        // Existing directories may be mount points. Stage on their filesystem and keep the directory itself in place.
+        const inPlace = directory && fs_1.default.lstatSync(target, { throwIfNoEntry: false })?.isDirectory() === true;
+        const work = await promises_1.default.mkdtemp(path_1.default.join(inPlace ? target : path_1.default.dirname(target), '.famalth-restore-'));
         const stage = path_1.default.join(work, 'content');
-        const entry = { target, work, stage, original: path_1.default.join(work, 'previous'), directory, swapped: false, hadOriginal: false };
+        const entry = {
+            target, work, stage, original: path_1.default.join(work, 'previous'), directory,
+            swapped: false, hadOriginal: false, inPlace, moved: [], installed: [],
+        };
         entries.push(entry);
         if (directory)
             await promises_1.default.mkdir(stage);
@@ -281,16 +325,8 @@ async function restoreCompleteBackup(activeDb, archivePath, root) {
         await buildRestoreScript(nativeSql, sql, restrictKey, prepare, verify);
         if (manifest.includes_uploads)
             await stageServerFiles(root, archive.files, entries);
-        for (const item of entries) {
-            if (fs_1.default.existsSync(item.target)) {
-                await promises_1.default.rename(item.target, item.original);
-                item.hadOriginal = true;
-            }
-            if (fs_1.default.existsSync(item.stage)) {
-                await promises_1.default.rename(item.stage, item.target);
-                item.swapped = true;
-            }
-        }
+        for (const item of entries)
+            await installServerFiles(item);
         await postgresTool('psql', [
             '-X', '--set=ON_ERROR_STOP=1', '--pset=pager=off', '--no-password', '--file', sql,
         ], db);
@@ -310,12 +346,8 @@ async function restoreCompleteBackup(activeDb, archivePath, root) {
     finally {
         try {
             for (const item of entries.reverse()) {
-                if (!databaseCommitted) {
-                    if (item.swapped)
-                        await promises_1.default.rm(item.target, { recursive: true, force: true });
-                    if (item.hadOriginal)
-                        await promises_1.default.rename(item.original, item.target);
-                }
+                if (!databaseCommitted)
+                    await rollBackServerFiles(item);
                 await promises_1.default.rm(item.work, { recursive: true, force: true });
             }
             if (temp)

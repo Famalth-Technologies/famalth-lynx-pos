@@ -160,7 +160,48 @@ export async function createCompleteBackup(activeDb: any, backupDir: string, roo
 type StagedContent = {
   target: string; work: string; stage: string; original: string;
   directory: boolean; swapped: boolean; hadOriginal: boolean;
+  inPlace: boolean; moved: string[]; installed: string[];
 };
+
+async function installServerFiles(item: StagedContent) {
+  if (item.inPlace) {
+    await fsp.mkdir(item.original);
+    for (const name of await fsp.readdir(item.target)) {
+      if (name === path.basename(item.work)) continue;
+      await fsp.rename(path.join(item.target, name), path.join(item.original, name));
+      item.moved.push(name);
+    }
+    for (const name of await fsp.readdir(item.stage)) {
+      await fsp.rename(path.join(item.stage, name), path.join(item.target, name));
+      item.installed.push(name);
+    }
+    return;
+  }
+
+  if (fs.existsSync(item.target)) {
+    await fsp.rename(item.target, item.original);
+    item.hadOriginal = true;
+  }
+  if (fs.existsSync(item.stage)) {
+    await fsp.rename(item.stage, item.target);
+    item.swapped = true;
+  }
+}
+
+async function rollBackServerFiles(item: StagedContent) {
+  if (item.inPlace) {
+    for (const name of item.installed) {
+      await fsp.rename(path.join(item.target, name), path.join(item.stage, name));
+    }
+    for (const name of item.moved) {
+      await fsp.rename(path.join(item.original, name), path.join(item.target, name));
+    }
+    return;
+  }
+
+  if (item.swapped) await fsp.rm(item.target, { recursive: true, force: true });
+  if (item.hadOriginal) await fsp.rename(item.original, item.target);
+}
 
 async function buildRestoreScript(dumpSql: string, output: string, key: string, prepare: string, verify: string) {
   const file = await fsp.open(dumpSql, 'r');
@@ -200,9 +241,14 @@ async function stageServerFiles(root: string, files: any[], entries: StagedConte
   const staged = new Map<string, StagedContent>();
   for (const [name, { target, directory }] of serverFiles(root)) {
     await fsp.mkdir(path.dirname(target), { recursive: true });
-    const work = await fsp.mkdtemp(path.join(path.dirname(target), '.famalth-restore-'));
+    // Existing directories may be mount points. Stage on their filesystem and keep the directory itself in place.
+    const inPlace = directory && fs.lstatSync(target, { throwIfNoEntry: false })?.isDirectory() === true;
+    const work = await fsp.mkdtemp(path.join(inPlace ? target : path.dirname(target), '.famalth-restore-'));
     const stage = path.join(work, 'content');
-    const entry = { target, work, stage, original: path.join(work, 'previous'), directory, swapped: false, hadOriginal: false };
+    const entry: StagedContent = {
+      target, work, stage, original: path.join(work, 'previous'), directory,
+      swapped: false, hadOriginal: false, inPlace, moved: [], installed: [],
+    };
     entries.push(entry);
     if (directory) await fsp.mkdir(stage);
     staged.set(name, entry);
@@ -289,16 +335,7 @@ export async function restoreCompleteBackup(activeDb: any, archivePath: string, 
     await buildRestoreScript(nativeSql, sql, restrictKey, prepare, verify);
 
     if (manifest.includes_uploads) await stageServerFiles(root, archive.files, entries);
-    for (const item of entries) {
-      if (fs.existsSync(item.target)) {
-        await fsp.rename(item.target, item.original);
-        item.hadOriginal = true;
-      }
-      if (fs.existsSync(item.stage)) {
-        await fsp.rename(item.stage, item.target);
-        item.swapped = true;
-      }
-    }
+    for (const item of entries) await installServerFiles(item);
     await postgresTool('psql', [
       '-X', '--set=ON_ERROR_STOP=1', '--pset=pager=off', '--no-password', '--file', sql,
     ], db);
@@ -316,10 +353,7 @@ export async function restoreCompleteBackup(activeDb: any, archivePath: string, 
   } finally {
     try {
       for (const item of entries.reverse()) {
-        if (!databaseCommitted) {
-          if (item.swapped) await fsp.rm(item.target, { recursive: true, force: true });
-          if (item.hadOriginal) await fsp.rename(item.original, item.target);
-        }
+        if (!databaseCommitted) await rollBackServerFiles(item);
         await fsp.rm(item.work, { recursive: true, force: true });
       }
       if (temp) await fsp.rm(temp, { recursive: true, force: true });
