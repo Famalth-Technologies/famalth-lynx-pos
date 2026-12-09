@@ -747,7 +747,7 @@ export const setOutletRole = async (req: Request, res: Response) => {
 
 const fs = require('fs');
 const path = require('path');
-const rootDir = (process as any).pkg ? path.dirname(process.execPath) : process.cwd();
+const rootDir = require('../../utils/runtimeDataRoot')();
 const OTP_STORE_FILE = path.join(rootDir, "data", "otp_store.json");
 
 function readOtpStore() {

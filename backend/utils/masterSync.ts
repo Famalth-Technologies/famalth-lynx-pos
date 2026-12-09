@@ -19,7 +19,7 @@ export async function syncClientsJsonToMaster(db: any, force: boolean = false) {
   }
 
   isSyncInProgress = true;
-  const rootDir = (process as any).pkg ? path.dirname(process.execPath) : process.cwd();
+  const rootDir = require('./runtimeDataRoot')();
   
   const candidateClientPaths = [
     path.join(rootDir, 'client.json'),

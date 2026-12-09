@@ -10,8 +10,7 @@ import runMigrations from "../utils/migrationRunner";
 import { runPostRestoreHealing } from "../utils/postRestoreHealing";
 const propertyDb = require("../db/models");
 
-const isCompiled = typeof (process as any).pkg !== 'undefined';
-const baseDir = isCompiled ? path.dirname(process.execPath) : path.join(__dirname, '..');
+const baseDir = require('../utils/runtimeDataRoot')(path.join(__dirname, '..'));
 
 function getDbClientConfig(db_name: any, db_user: any, db_pass: any, host: any, port: any): any {
     const config = loadConfig();

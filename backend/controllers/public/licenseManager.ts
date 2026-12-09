@@ -160,7 +160,7 @@ async function verifyLicenseOnline(outletCode) {
             try {
                 const fs = require('fs');
                 const path = require('path');
-                const rootDir = (process as any).pkg ? path.dirname(process.execPath) : process.cwd();
+                const rootDir = require('../../utils/runtimeDataRoot')();
                 const candidateFiles = [
                     path.join(rootDir, 'client.json'),
                     path.join(rootDir, 'backend', 'client.json'),

@@ -9,7 +9,7 @@ const propertyDb = require('../../db/propertyDb').default || require('../../db/p
 const initMasterModels = require('../../models/master').default || require('../../models/master');
 const fs = require("fs");
 const path = require("path");
-const rootDir = (process as any).pkg ? path.dirname(process.execPath) : process.cwd();
+const rootDir = require('../../utils/runtimeDataRoot')();
 
 exports.internalCheckOutlet = async (outlet_code, propertyDb) => {
 

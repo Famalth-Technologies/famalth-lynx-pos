@@ -8,7 +8,7 @@ import { runPostRestoreHealing } from '../utils/postRestoreHealing';
 import { MASTER_NATURAL_KEYS, findExistingMasterByNaturalKey } from '../utils/masterDedupe';
 const archiver = require('archiver');
 
-const rootDir = (process as any).pkg ? path.dirname(process.execPath) : process.cwd();
+const rootDir = require('../utils/runtimeDataRoot')();
 const canonicalRootDir = path.basename(rootDir) === 'backend' ? path.dirname(rootDir) : rootDir;
 const BACKUP_BASE_DIR = path.join(canonicalRootDir, 'backups');
 

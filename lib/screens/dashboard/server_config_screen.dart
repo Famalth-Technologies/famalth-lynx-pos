@@ -1019,6 +1019,16 @@ class _ServerConfigScreenState extends State<ServerConfigScreen>
               prefixIcon: Icon(Icons.link_rounded),
             ),
           ),
+          if (!kIsWeb && Platform.isWindows)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: () => setState(() {
+                  _urlCtrl.text = 'http://127.0.0.1:3000';
+                }),
+                child: const Text('Use Local Server on this PC'),
+              ),
+            ),
           const SizedBox(height: 18),
 
           // Outlet Code Field (Optional)

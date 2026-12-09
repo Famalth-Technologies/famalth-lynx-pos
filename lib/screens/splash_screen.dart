@@ -120,6 +120,10 @@ class _SplashScreenState extends State<SplashScreen> {
     final health = await checkServer();
 
     if (!mounted) return;
+    if (AppConfig.isStorePackage && health.action != 'OK') {
+      _navigate(ServerErrorScreen(serverMessage: health.message));
+      return;
+    }
 
     switch (health.action) {
       case 'OK':

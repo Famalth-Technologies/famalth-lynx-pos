@@ -7,7 +7,7 @@ const { uploadBackupViaScript, cleanOldBackups, createClientFolder } = require("
 const loadConfig = require("../../utils/decryptConfig");
 const fs = require("fs");
 const path = require("path");
-const rootDir = process.pkg ? path.dirname(process.execPath) : process.cwd();
+const rootDir = require('../../utils/runtimeDataRoot')();
 const CLIENT_FILE = path.join(rootDir, "client.json");
 const BACKUP_DIR = path.join(rootDir, 'backups');
 exports.getBackupStatusAlert = async (req, res) => {

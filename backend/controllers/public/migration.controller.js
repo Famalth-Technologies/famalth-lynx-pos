@@ -11,8 +11,7 @@ const bcryptjs_1 = __importDefault(require("bcryptjs"));
 const restore_1 = require("../../modules/restore");
 const jwt_util_1 = require("../../utils/jwt.util");
 const masterDedupe_1 = require("../../utils/masterDedupe");
-const isCompiled = typeof process.pkg !== 'undefined';
-const rootDir = isCompiled ? path_1.default.dirname(process.execPath) : process.cwd();
+const rootDir = require('../../utils/runtimeDataRoot')();
 const { sendOtpEmail } = require('../../modules/emailService');
 const MIGRATION_OTP_FILE = path_1.default.join(rootDir, "data", "migration_otp_store.json");
 function readMigrationOtpStore() {

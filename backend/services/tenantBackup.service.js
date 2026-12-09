@@ -15,7 +15,7 @@ const sequelize_1 = require("sequelize");
 const postRestoreHealing_1 = require("../utils/postRestoreHealing");
 const masterDedupe_1 = require("../utils/masterDedupe");
 const archiver = require('archiver');
-const rootDir = process.pkg ? path_1.default.dirname(process.execPath) : process.cwd();
+const rootDir = require('../utils/runtimeDataRoot')();
 const canonicalRootDir = path_1.default.basename(rootDir) === 'backend' ? path_1.default.dirname(rootDir) : rootDir;
 const BACKUP_BASE_DIR = path_1.default.join(canonicalRootDir, 'backups');
 const FAMBAK_MAGIC = Buffer.from('FAMBAK_SECURED_V3\n', 'utf8');

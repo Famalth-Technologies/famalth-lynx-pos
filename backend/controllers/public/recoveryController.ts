@@ -7,7 +7,7 @@ const { autoRestoreLatest } = require("../../modules/restore");
 const sysConfig = require('../../utils/configManager');
 const https = require('https');
 const { spawn } = require('child_process');
-const rootDir = (process as any).pkg ? path.dirname(process.execPath) : process.cwd();
+const rootDir = require('../../utils/runtimeDataRoot')();
 
 const effectiveConfig = (sysConfig && sysConfig.default) ? sysConfig.default : (sysConfig || {});
 const SHEET_ID = effectiveConfig.sheetId || null;

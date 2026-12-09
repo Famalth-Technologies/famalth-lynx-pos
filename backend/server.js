@@ -51,15 +51,19 @@ const fs_1 = __importDefault(require("fs"));
 const dotenv_1 = __importDefault(require("dotenv"));
 const rateLimit_middleware_1 = require("./middlewares/rateLimit.middleware");
 const context_middleware_1 = require("./middlewares/context.middleware");
-const rootDir = process.pkg ? path_1.default.dirname(process.execPath) : process.cwd();
+const rootDir = require('./utils/runtimeDataRoot')();
 dotenv_1.default.config({
     path: path_1.default.join(rootDir, '.env')
 });
-if (fs_1.default.existsSync(path_1.default.join(rootDir, 'backend', '.env'))) {
-    dotenv_1.default.config({ path: path_1.default.join(rootDir, 'backend', '.env'), override: true });
-}
-if (fs_1.default.existsSync(path_1.default.join(__dirname, '.env'))) {
-    dotenv_1.default.config({ path: path_1.default.join(__dirname, '.env'), override: true });
+if (!process.env.FAMALTH_SERVER_DATA_DIR) {
+    const backendEnv = path_1.default.join(rootDir, 'backend', '.env');
+    if (fs_1.default.existsSync(backendEnv))
+        dotenv_1.default.config({ path: backendEnv, override: true });
+    if (!process.pkg) {
+        const sourceEnv = path_1.default.join(module.path, '.env');
+        if (fs_1.default.existsSync(sourceEnv))
+            dotenv_1.default.config({ path: sourceEnv, override: true });
+    }
 }
 const security_middleware_1 = require("./middlewares/security.middleware");
 const requestId_middleware_1 = require("./middlewares/requestId.middleware");

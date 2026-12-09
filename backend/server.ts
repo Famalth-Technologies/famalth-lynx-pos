@@ -47,16 +47,18 @@ import dotenv from 'dotenv';
 import { apiLimiter, ddosBurstLimiter, reportQueryLimiter } from './middlewares/rateLimit.middleware';
 import { contextMiddleware } from './middlewares/context.middleware';
 
-const rootDir = (process as any).pkg ? path.dirname(process.execPath) : process.cwd();
+const rootDir = require('./utils/runtimeDataRoot')();
 
 dotenv.config({
     path: path.join(rootDir, '.env')
 });
-if (fs.existsSync(path.join(rootDir, 'backend', '.env'))) {
-    dotenv.config({ path: path.join(rootDir, 'backend', '.env'), override: true });
-}
-if (fs.existsSync(path.join(__dirname, '.env'))) {
-    dotenv.config({ path: path.join(__dirname, '.env'), override: true });
+if (!process.env.FAMALTH_SERVER_DATA_DIR) {
+    const backendEnv = path.join(rootDir, 'backend', '.env');
+    if (fs.existsSync(backendEnv)) dotenv.config({ path: backendEnv, override: true });
+    if (!(process as any).pkg) {
+        const sourceEnv = path.join(module.path, '.env');
+        if (fs.existsSync(sourceEnv)) dotenv.config({ path: sourceEnv, override: true });
+    }
 }
 
 import { securityHeadersMiddleware } from './middlewares/security.middleware';

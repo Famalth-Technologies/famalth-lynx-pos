@@ -9,8 +9,7 @@ import { sign } from '../../utils/jwt.util';
 import loadConfig from '../../utils/decryptConfig';
 import { MASTER_NATURAL_KEYS, findExistingMasterByNaturalKey } from '../../utils/masterDedupe';
 
-const isCompiled = typeof (process as any).pkg !== 'undefined';
-const rootDir = isCompiled ? path.dirname(process.execPath) : process.cwd();
+const rootDir = require('../../utils/runtimeDataRoot')(process.cwd());
 
 const { sendOtpEmail } = require('../../modules/emailService');
 const MIGRATION_OTP_FILE = path.join(rootDir, "data", "migration_otp_store.json");

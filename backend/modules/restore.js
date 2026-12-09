@@ -19,8 +19,7 @@ const pgBinaries_1 = require("../utils/pgBinaries");
 const migrationRunner_1 = __importDefault(require("../utils/migrationRunner"));
 const postRestoreHealing_1 = require("../utils/postRestoreHealing");
 const propertyDb = require("../db/models");
-const isCompiled = typeof process.pkg !== 'undefined';
-const baseDir = isCompiled ? path_1.default.dirname(process.execPath) : path_1.default.join(__dirname, '..');
+const baseDir = require('../utils/runtimeDataRoot')(path_1.default.join(__dirname, '..'));
 function getDbClientConfig(db_name, db_user, db_pass, host, port) {
     const config = (0, decryptConfig_1.default)();
     const dbUrl = process.env.DATABASE_URL || config.DATABASE_URL;

@@ -1,16 +1,17 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-Builds a Famalth Lynx x64 MSIX for Microsoft Store submission.
+Builds an x64 MSIX for the Famalth Lynx client, Enterprise Console, or Local Server.
 
 .DESCRIPTION
 On the first run, enter the three exact values from Partner Center > Product
 identity. They are saved next to the MSIX for future runs. If updating an
 existing MSIX, also pass -ApplicationId if its manifest uses a different ID.
-Increase AppVersion in famalthlynx_fsetup.iss (or pass -Version) before each
-Store update. The package uses the Flutter release and keeps its local
-configuration in user storage. The separate Inno Setup installer still serves
-installations outside the Store.
+Increase AppVersion in the selected product's Inno script (or pass -Version)
+before each Store update. Each product uses its own Partner Center identity.
+The Flutter apps and Local Server keep configuration in writable user storage.
+Local Server starts on demand and uses an existing PostgreSQL deployment.
+Use the standalone backend installer for machine-level PostgreSQL setup.
 
 .EXAMPLE
 .\installer\Build-FamalthLynxMsix.ps1
@@ -18,17 +19,28 @@ installations outside the Store.
 .EXAMPLE
 .\installer\Build-FamalthLynxMsix.ps1 -Version 1.1.33
 
+.EXAMPLE
+.\installer\Build-FamalthLynxMsix.ps1 -Product EnterpriseConsole
+
+.EXAMPLE
+.\installer\Build-FamalthLynxMsix.ps1 -Product LocalServer
+
 .PARAMETER SkipBuild
-Packages the existing Windows release. Use only after building the intended
-release yourself.
+Packages an existing release built from the intended product's source. Build
+Flutter releases with --dart-define=FAMALTH_STORE_PACKAGE=true. For Local Server,
+provide a server executable built from this source with -BackendBinary. Local Server
+runs as the signed-in user and requires PostgreSQL and licensed configuration.
 #>
 [CmdletBinding()]
 param(
+    [ValidateSet('Client', 'EnterpriseConsole', 'LocalServer')]
+    [string]$Product = 'Client',
     [string]$PackageName,
     [string]$Publisher,
     [string]$PublisherDisplayName,
     [string]$ApplicationId,
     [string]$Version,
+    [string]$BackendBinary,
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'Output'),
     [switch]$SkipBuild
 )
@@ -37,9 +49,27 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent $PSScriptRoot
-$setup = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'famalthlynx_fsetup.iss')
+$settings = switch ($Product) {
+    'Client' { @{
+        Setup = 'famalthlynx_fsetup.iss'; DisplayName = 'Famalth Lynx'
+        Executable = 'FamalthLynx.exe'; AppId = 'FamalthLynx'
+        Identity = 'FamalthLynx.store.json'; Target = 'lib/main.dart'
+    } }
+    'EnterpriseConsole' { @{
+        Setup = 'enterprise_control_plane.iss'; DisplayName = 'Famalth Enterprise Control Plane'
+        Executable = 'FamalthEnterpriseConsole.exe'; AppId = 'FamalthEnterpriseConsole'
+        Identity = 'FamalthEnterpriseConsole.store.json'; Target = 'lib/main_control_plane.dart'
+    } }
+    'LocalServer' { @{
+        Setup = 'backend.iss'; DisplayName = 'Famalth Lynx Local Server'
+        Executable = 'FamalthLynxLocalServer.exe'; AppId = 'FamalthLynxLocalServer'
+        Identity = 'FamalthLynxLocalServer.store.json'; Target = $null
+    } }
+}
+$setup = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot $settings.Setup)
 $baseName = [regex]::Match($setup, '(?m)^OutputBaseFilename=([\w.-]+)\s*$').Groups[1].Value
-if (!$baseName) { throw 'OutputBaseFilename is missing from famalthlynx_fsetup.iss.' }
+if (!$baseName) { throw "OutputBaseFilename is missing from $($settings.Setup)." }
+if ($Product -eq 'LocalServer') { $baseName = 'Famalth_Lynx_Local_Server' }
 if (!$Version) {
     $Version = [regex]::Match($setup, '(?m)^AppVersion=(\d+\.\d+\.\d+(?:\.0)?)\s*$').Groups[1].Value
 }
@@ -52,7 +82,7 @@ $packageVersion = "$buildName.0"
 
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 $destination = Join-Path $output "${baseName}_${packageVersion}_x64.msix"
-$identityFile = Join-Path $output 'FamalthLynx.store.json'
+$identityFile = Join-Path $output $settings.Identity
 if (Test-Path -LiteralPath $destination) {
     throw "The package already exists at $destination. Use a higher version for the next Store update."
 }
@@ -69,7 +99,7 @@ if (!$ApplicationId) { $ApplicationId = $identity['ApplicationId'] }
 if (!$PackageName) { $PackageName = Read-Host 'Partner Center Package/Identity/Name' }
 if (!$Publisher) { $Publisher = Read-Host 'Partner Center Package/Identity/Publisher (including CN=)' }
 if (!$PublisherDisplayName) { $PublisherDisplayName = Read-Host 'Partner Center Publisher display name' }
-if (!$ApplicationId) { $ApplicationId = 'FamalthLynx' }
+if (!$ApplicationId) { $ApplicationId = $settings.AppId }
 if ($PackageName -notmatch '^[A-Za-z0-9.-]{3,50}$' -or $Publisher -notmatch '^CN=\S' -or
     [string]::IsNullOrWhiteSpace($PublisherDisplayName) -or
     $ApplicationId -notmatch '^[A-Za-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*)*$' -or $ApplicationId.Length -gt 64) {
@@ -88,38 +118,11 @@ $makeAppx = if ($makeAppxCommand) { $makeAppxCommand.Source } else {
 }
 if (!$makeAppx) { throw 'Install the Windows SDK with MakeAppx.exe, then run this script again.' }
 
-if (!$SkipBuild) {
-    $hostArchitecture = if ($env:PROCESSOR_ARCHITEW6432) {
-        $env:PROCESSOR_ARCHITEW6432
-    } else {
-        $env:PROCESSOR_ARCHITECTURE
-    }
-    if ($hostArchitecture -ne 'AMD64') {
-        throw 'Build the x64 Flutter release on an x64 Windows host, or use -SkipBuild with an existing x64 release.'
-    }
-    $flutter = Get-Command flutter -ErrorAction Stop
-    Push-Location -LiteralPath $repo
-    try {
-        & $flutter build windows --release --build-name $buildName --build-number 0
-        if ($LASTEXITCODE -ne 0) { throw "Flutter Windows build failed (exit $LASTEXITCODE)." }
-    } finally {
-        Pop-Location
-    }
-}
-
 $release = Join-Path $repo 'build\windows\x64\runner\Release'
-foreach ($file in @('FamalthLynx.exe', 'flutter_windows.dll', 'data\app.so', 'data\icudtl.dat')) {
-    if (!(Test-Path -LiteralPath (Join-Path $release $file) -PathType Leaf)) {
-        throw "Required Windows release file is missing: $file. Run the script without -SkipBuild."
-    }
-}
-if (!$SkipBuild) {
-    $exeVersion = (Get-Item -LiteralPath (Join-Path $release 'FamalthLynx.exe')).VersionInfo
-    $actualVersion = '{0}.{1}.{2}.{3}' -f $exeVersion.FileMajorPart, $exeVersion.FileMinorPart,
-        $exeVersion.FileBuildPart, $exeVersion.FilePrivatePart
-    if ($actualVersion -ne $packageVersion) {
-        throw "Expected Windows release $packageVersion, but FamalthLynx.exe is $actualVersion."
-    }
+$runner = 'FamalthLynx.exe'
+if ($Product -eq 'EnterpriseConsole' -and $SkipBuild) {
+    $release = Join-Path $repo 'build\enterprise_console\Release'
+    $runner = $settings.Executable
 }
 
 Add-Type -AssemblyName System.Drawing
@@ -128,13 +131,96 @@ $work = Join-Path $output ('.msix-' + [guid]::NewGuid().ToString('N'))
 $payload = Join-Path $work 'Payload'
 $assets = Join-Path $payload 'StoreAssets'
 $null = New-Item -ItemType Directory -Path $assets
+$flutterProject = $null
+$tempRoot = $null
 
 try {
-    Copy-Item -LiteralPath (Join-Path $release 'FamalthLynx.exe'), (Join-Path $release 'data') -Destination $payload -Recurse
-    Get-ChildItem -LiteralPath $release -Filter '*.dll' -File | Copy-Item -Destination $payload
-    $nativeAssets = Join-Path $release 'native_assets.json'
-    if (Test-Path -LiteralPath $nativeAssets -PathType Leaf) {
-        Copy-Item -LiteralPath $nativeAssets -Destination $payload
+    if ($Product -eq 'LocalServer') {
+        $packagedServer = Join-Path $payload 'server.exe'
+        if ($SkipBuild) {
+            if (!$BackendBinary -or !(Test-Path -LiteralPath $BackendBinary -PathType Leaf)) {
+                throw 'For Local Server, pass the path to server.exe as -BackendBinary when using -SkipBuild.'
+            }
+            Copy-Item -LiteralPath $BackendBinary -Destination $packagedServer
+        } else {
+            $pkg = Get-Command pkg -ErrorAction Stop
+            Push-Location -LiteralPath (Join-Path $repo 'backend')
+            try {
+                & $pkg server.js --targets node18-win-x64 --output $packagedServer
+                if ($LASTEXITCODE -ne 0) { throw "Backend build failed (exit $LASTEXITCODE)." }
+            } finally {
+                Pop-Location
+            }
+        }
+        if (!(Test-Path -LiteralPath $packagedServer -PathType Leaf)) {
+            throw 'The Local Server build did not produce server.exe.'
+        }
+        $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+        $launcher = Join-Path $payload $settings.Executable
+        $launcherSource = Join-Path $PSScriptRoot 'LocalServerLauncher.cs'
+        $launcherIcon = Join-Path $repo 'windows\runner\resources\app_icon.ico'
+        & $csc /nologo /target:winexe /platform:x64 "/out:$launcher" "/win32icon:$launcherIcon" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll $launcherSource
+        if ($LASTEXITCODE -ne 0) { throw "Local Server launcher build failed (exit $LASTEXITCODE)." }
+    } else {
+        if (!$SkipBuild) {
+            $hostArchitecture = if ($env:PROCESSOR_ARCHITEW6432) {
+                $env:PROCESSOR_ARCHITEW6432
+            } else {
+                $env:PROCESSOR_ARCHITECTURE
+            }
+            if ($hostArchitecture -ne 'AMD64') {
+                throw 'Build on an x64 Windows host, or use -SkipBuild with an existing x64 release.'
+            }
+
+            $flutter = Get-Command flutter -ErrorAction Stop
+            # MSBuild FileTracker needs a short path for nested plugin tracking logs.
+            $tempRoot = (Resolve-Path -LiteralPath ([IO.Path]::GetTempPath())).ProviderPath
+            $flutterProject = Join-Path $tempRoot ('FL' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            $windowsProject = Join-Path $flutterProject 'windows'
+            $null = New-Item -ItemType Directory -Path (Join-Path $windowsProject 'flutter')
+            foreach ($input in @('pubspec.yaml', 'pubspec.lock', 'lib', 'assets')) {
+                Copy-Item -LiteralPath (Join-Path $repo $input) -Destination $flutterProject -Recurse
+            }
+            foreach ($input in @('runner', 'CMakeLists.txt')) {
+                Copy-Item -LiteralPath (Join-Path $repo "windows\$input") -Destination $windowsProject -Recurse
+            }
+            Copy-Item -LiteralPath (Join-Path $repo 'windows\flutter\CMakeLists.txt') -Destination (Join-Path $windowsProject 'flutter')
+            $metadata = Join-Path $repo '.metadata'
+            if (Test-Path -LiteralPath $metadata -PathType Leaf) {
+                Copy-Item -LiteralPath $metadata -Destination $flutterProject
+            }
+
+            Push-Location -LiteralPath $flutterProject
+            try {
+                & $flutter build windows --release --target $settings.Target --build-name $buildName --build-number 0 --dart-define=FAMALTH_STORE_PACKAGE=true
+                if ($LASTEXITCODE -ne 0) { throw "Flutter Windows build failed (exit $LASTEXITCODE)." }
+            } finally {
+                Pop-Location
+            }
+            $release = Join-Path $flutterProject 'build\windows\x64\runner\Release'
+        }
+
+        foreach ($file in @($runner, 'flutter_windows.dll', 'data\app.so', 'data\icudtl.dat')) {
+            if (!(Test-Path -LiteralPath (Join-Path $release $file) -PathType Leaf)) {
+                throw "Required Windows release file is missing: $file. Run the script without -SkipBuild."
+            }
+        }
+        if (!$SkipBuild) {
+            $exeVersion = (Get-Item -LiteralPath (Join-Path $release $runner)).VersionInfo
+            $actualVersion = '{0}.{1}.{2}.{3}' -f $exeVersion.FileMajorPart, $exeVersion.FileMinorPart,
+                $exeVersion.FileBuildPart, $exeVersion.FilePrivatePart
+            if ($actualVersion -ne $packageVersion) {
+                throw "Expected Windows release $packageVersion, but $runner is $actualVersion."
+            }
+        }
+
+        Copy-Item -LiteralPath (Join-Path $release $runner) -Destination (Join-Path $payload $settings.Executable)
+        Copy-Item -LiteralPath (Join-Path $release 'data') -Destination $payload -Recurse
+        Get-ChildItem -LiteralPath $release -Filter '*.dll' -File | Copy-Item -Destination $payload
+        $nativeAssets = Join-Path $release 'native_assets.json'
+        if (Test-Path -LiteralPath $nativeAssets -PathType Leaf) {
+            Copy-Item -LiteralPath $nativeAssets -Destination $payload
+        }
     }
 
     $icon = [Drawing.Icon]::new((Join-Path $repo 'windows\runner\resources\app_icon.ico'), 256, 256)
@@ -165,7 +251,7 @@ try {
          IgnorableNamespaces="uap rescap">
   <Identity Name="$PackageName" Publisher="$xmlPublisher" Version="$packageVersion" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Famalth Lynx</DisplayName>
+    <DisplayName>$($settings.DisplayName)</DisplayName>
     <PublisherDisplayName>$xmlDisplayName</PublisherDisplayName>
     <Logo>StoreAssets\Logo50.png</Logo>
   </Properties>
@@ -176,8 +262,8 @@ try {
   </Dependencies>
   <Resources><Resource Language="en-us" /></Resources>
   <Applications>
-    <Application Id="$ApplicationId" Executable="FamalthLynx.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="Famalth Lynx" Description="Famalth Lynx POS"
+    <Application Id="$ApplicationId" Executable="$($settings.Executable)" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="$($settings.DisplayName)" Description="$($settings.DisplayName)"
                           Square150x150Logo="StoreAssets\Logo150.png" Square44x44Logo="StoreAssets\Logo44.png"
                           BackgroundColor="transparent" />
     </Application>
@@ -202,6 +288,13 @@ try {
 
     Write-Output "Upload in Partner Center: $destination"
 } finally {
+    if ($flutterProject -and (Test-Path -LiteralPath $flutterProject -PathType Container)) {
+        $resolvedProject = (Resolve-Path -LiteralPath $flutterProject).ProviderPath
+        if ($resolvedProject -eq $flutterProject -and (Split-Path -Parent $resolvedProject) -eq $tempRoot) {
+            # Delete junctions without traversing Flutter's links into the shared Pub cache.
+            [IO.Directory]::Delete($resolvedProject, $true)
+        }
+    }
     $resolvedWork = (Resolve-Path -LiteralPath $work).ProviderPath
     if ($resolvedWork -eq $work -and (Split-Path -Parent $resolvedWork) -eq $output) {
         Remove-Item -LiteralPath $resolvedWork -Recurse -Force

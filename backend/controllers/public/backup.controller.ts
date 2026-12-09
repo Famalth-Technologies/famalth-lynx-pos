@@ -6,7 +6,7 @@ const loadConfig = require("../../utils/decryptConfig");
 const fs = require("fs");
 const path = require("path");
 
-const rootDir = (process as any).pkg ? path.dirname(process.execPath) : process.cwd();
+const rootDir = require('../../utils/runtimeDataRoot')();
 const CLIENT_FILE = path.join(rootDir, "client.json");
 const BACKUP_DIR = path.join(rootDir, 'backups');
 

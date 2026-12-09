@@ -9,7 +9,7 @@ import { uploadSystemConfigs } from "./updownconfig";
 import { getSyncState, updateSyncState } from "../utils/syncTracker";
 import { getBackupStatus } from "../utils/backupTracker";
 
-const rootDir = (process as any).pkg ? path.dirname(process.execPath) : process.cwd();
+const rootDir = require('../utils/runtimeDataRoot')();
 
 const CLIENT_FILE = path.join(rootDir, "client.json");
 const DATA_DIR = path.dirname(CLIENT_FILE);
