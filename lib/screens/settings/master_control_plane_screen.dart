@@ -658,6 +658,7 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
   bool _isRestoringSystem = false;
   bool _isSavingMaintenance = false;
   final Set<int> _outletBackupsInProgress = {};
+  final Set<int> _outletRestoresInProgress = {};
 
   // Continuous Scrolling & Enterprise Pagination (10 by 10)
   int _clientVisibleCount = 10;
@@ -1184,9 +1185,9 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
     );
 
     try {
-      final res = await ApiClient.post('/api/backup/create-fambak?outlet_id=$outletId', {
-        'scope': 'OUTLET',
-      }, timeout: const Duration(minutes: 15));
+      final res = await ApiClient.post('/api/backup/outlets/$outletId/export', {},
+        timeout: const Duration(minutes: 45),
+      );
       if (res != null && res['success'] == true) {
         if (!mounted) return;
         final downloadUrl = res['data']?['downloadUrl'] ?? '';
@@ -2104,6 +2105,57 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
       }
     } finally {
       if (mounted) setState(() => _isRestoringSystem = false);
+    }
+  }
+
+  Future<void> _triggerOutletRestore(int outletId, String outletCode, String outletName) async {
+    if (_outletRestoresInProgress.contains(outletId) || _outletBackupsInProgress.contains(outletId)) return;
+    setState(() => _outletRestoresInProgress.add(outletId));
+    try {
+      final selection = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['fambak'],
+        withReadStream: true,
+      );
+      if (!mounted || selection == null || selection.files.isEmpty) return;
+      final file = selection.files.single;
+      final stream = file.readStream;
+      if (stream == null || file.size == 0) throw Exception('Select a readable .fambak backup.');
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Confirm outlet restore'),
+          content: Text(
+            'Restore "${file.name}" to $outletName ($outletCode)?\n\n'
+            'Archived records will be inserted or updated. Records created after the backup will be kept.',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(dialogContext, true), child: const Text('Restore Outlet')),
+          ],
+        ),
+      );
+      if (!mounted || confirmed != true) return;
+      final response = await ApiClient.postZip(
+        '/api/backup/outlets/$outletId/restore?confirm=true',
+        stream,
+        file.size,
+        contentType: 'application/octet-stream',
+        timeout: const Duration(minutes: 45),
+      );
+      if (response?['success'] != true) throw Exception(response?['message'] ?? 'Outlet restore failed.');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(response['message'] ?? 'Outlet backup restored and verified.'),
+        backgroundColor: Colors.green.shade700,
+      ));
+      _fetchEnterpriseStorage(silent: true);
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Outlet restore failed: $error')));
+      }
+    } finally {
+      if (mounted) setState(() => _outletRestoresInProgress.remove(outletId));
     }
   }
 
@@ -4674,6 +4726,7 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
                   final oId = item['outletId'];
                   final outletId = int.tryParse('$oId') ?? 1;
                   final isExporting = _outletBackupsInProgress.contains(outletId);
+                  final isRestoring = _outletRestoresInProgress.contains(outletId);
                   final oCode = item['outletCode'] ?? '';
                   final oName = item['outletName'] ?? '';
                   final oModule = item['businessModule'] ?? 'ALL';
@@ -4753,6 +4806,9 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
                         ),
                       ),
                       DataCell(
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
                         ElevatedButton.icon(
                           style: ElevatedButton.styleFrom(
                             backgroundColor: const Color(0xFF0284C7),
@@ -4765,7 +4821,17 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
                               ? _storageActionProgress('Exporting backup', size: 14)
                               : const Icon(Icons.download_rounded, size: 14),
                           label: Text(isExporting ? 'Exporting .fambak…' : 'Export .fambak'),
-                          onPressed: isExporting ? null : () => _triggerOutletBackup(outletId, oCode, oName),
+                          onPressed: isExporting || isRestoring ? null : () => _triggerOutletBackup(outletId, oCode, oName),
+                        ),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          icon: isRestoring
+                              ? _storageActionProgress('Restoring outlet', size: 14)
+                              : const Icon(Icons.settings_backup_restore_rounded, size: 16),
+                          label: Text(isRestoring ? 'Restoring…' : 'Restore .fambak'),
+                          onPressed: isExporting || isRestoring ? null : () => _triggerOutletRestore(outletId, oCode, oName),
+                        ),
+                          ],
                         ),
                       ),
                     ],

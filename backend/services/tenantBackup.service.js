@@ -14,6 +14,8 @@ const crypto_1 = __importDefault(require("crypto"));
 const sequelize_1 = require("sequelize");
 const postRestoreHealing_1 = require("../utils/postRestoreHealing");
 const masterDedupe_1 = require("../utils/masterDedupe");
+const outletBackupKeys_1 = require("./outletBackupKeys");
+const completeOutletBackup_service_1 = require("./completeOutletBackup.service");
 const rootDir = require('../utils/runtimeDataRoot')();
 const canonicalRootDir = path_1.default.basename(rootDir) === 'backend' ? path_1.default.dirname(rootDir) : rootDir;
 const BACKUP_BASE_DIR = path_1.default.join(canonicalRootDir, 'backups');
@@ -34,9 +36,13 @@ function encryptFambakBuffer(gzBuffer) {
 /**
  * Decrypt a secured proprietary .fambak buffer or backward-compatible unencrypted archive
  */
-function decryptFambakBuffer(inputBuffer) {
+function decryptFambakBuffer(inputBuffer, maxOutputLength) {
     if (!inputBuffer || inputBuffer.length === 0) {
         throw new Error('Empty backup archive payload.');
+    }
+    const portableOutlet = (0, outletBackupKeys_1.portableArchiveOutlet)(inputBuffer);
+    if (portableOutlet) {
+        return zlib_1.default.gunzipSync((0, outletBackupKeys_1.openPortableBackup)(inputBuffer, portableOutlet), { maxOutputLength }).toString('utf8');
     }
     // 1. Check for proprietary secured FAMBAK_SECURED_V3 header
     if (inputBuffer.length > FAMBAK_MAGIC.length + 16 && inputBuffer.subarray(0, FAMBAK_MAGIC.length).equals(FAMBAK_MAGIC)) {
@@ -53,7 +59,7 @@ function decryptFambakBuffer(inputBuffer) {
             try {
                 const decipher = crypto_1.default.createDecipheriv('aes-256-cbc', getFambakKey(secret), iv);
                 const decryptedGz = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-                return zlib_1.default.gunzipSync(decryptedGz).toString('utf8');
+                return zlib_1.default.gunzipSync(decryptedGz, { maxOutputLength }).toString('utf8');
             }
             catch (_) { }
         }
@@ -61,7 +67,7 @@ function decryptFambakBuffer(inputBuffer) {
     }
     // 2. Check for standard gzip (magic bytes 0x1f, 0x8b) for seamless backward compatibility
     if (inputBuffer.length >= 2 && inputBuffer[0] === 0x1f && inputBuffer[1] === 0x8b) {
-        return zlib_1.default.gunzipSync(inputBuffer).toString('utf8');
+        return zlib_1.default.gunzipSync(inputBuffer, { maxOutputLength }).toString('utf8');
     }
     // 3. Plain UTF-8 JSON text fallback
     const str = inputBuffer.toString('utf8');
@@ -692,7 +698,7 @@ class TenantBackupService {
         // 2. Direct Outlet Isolated Storage Check (storage/outlets/<outletCode>/backups)
         // Enterprise console downloads may have no outlet in the session.
         const exportOutletCode = isSuperAdmin
-            ? /^(?:tenant_backup|outlet_backup)_([a-z0-9_-]+)_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.(?:posbak|fambak)$/i.exec(sanitized)?.[1]
+            ? /^(?:tenant_backup|outlet_backup)_([a-z0-9_-]+)_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:-complete-[0-9a-f]{8})?\.(?:posbak|fambak)$/i.exec(sanitized)?.[1]
             : undefined;
         for (const code of new Set([outletCode, exportOutletCode])) {
             if (!code || code === 'ALL')
@@ -1095,7 +1101,11 @@ class TenantBackupService {
         };
         const jsonString = JSON.stringify(payload);
         const compressedBuffer = zlib_1.default.gzipSync(Buffer.from(jsonString, 'utf8'), { level: 9 });
-        const securedBuffer = encryptFambakBuffer(compressedBuffer);
+        const portableOutlet = isAll ? null : String(outletsList[0].code);
+        const portableKey = portableOutlet ? (0, outletBackupKeys_1.getOutletBackupKey)(portableOutlet) : null;
+        const securedBuffer = portableKey && portableOutlet
+            ? (0, outletBackupKeys_1.sealPortableBackup)(compressedBuffer, portableOutlet, portableKey)
+            : encryptFambakBuffer(compressedBuffer);
         const filePath = path_1.default.join(targetDirectory, filename);
         await promises_1.default.writeFile(filePath, securedBuffer);
         // Also place in root BACKUP_BASE_DIR for quick access
@@ -1238,6 +1248,11 @@ class TenantBackupService {
             }
         }
         const scope = payload.scope === 'ALL' || (outlets.length > 1) ? 'ALL' : 'OUTLET';
+        const portableOutlet = (0, outletBackupKeys_1.portableArchiveOutlet)(fileBuffer);
+        if (portableOutlet && (scope !== 'OUTLET' || outlets.length !== 1 ||
+            String(outlets[0].code || '').trim().toUpperCase() !== portableOutlet)) {
+            throw new Error('The portable archive contents do not match its outlet.');
+        }
         return {
             format: payload.format || 'FAMALTH_ARCHIVE',
             version: payload.version || '3.0',
@@ -1276,6 +1291,9 @@ class TenantBackupService {
             }
         }
         const payload = JSON.parse(jsonText);
+        if (payload.format === completeOutletBackup_service_1.completeOutletFormat) {
+            throw new Error('Restore this complete outlet .fambak from the selected outlet row in the Software Owner Console.');
+        }
         const tables = payload.tables || {};
         let totalRecordsRestored = 0;
         const tablesRestored = [];

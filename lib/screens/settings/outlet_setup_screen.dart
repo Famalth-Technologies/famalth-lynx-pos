@@ -272,6 +272,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
     try {
       final response = await recoveryCtrl.requestOtp(
         outletCode: _outletCode.text.trim(),
+        provisionBackupKey: _isLocalSetupServer && _restoreDatabaseOnLink,
       );
 
       if (!mounted) return;
@@ -1842,7 +1843,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
             ),
             onChanged: (val) => setState(() {
               _restoreDatabaseOnLink = val ?? true;
-              if (!_isLocalSetupServer && _restoreDatabaseOnLink) _forgotPinMode = true;
+              if (_restoreDatabaseOnLink) _forgotPinMode = true;
             }),
           ),
         ],

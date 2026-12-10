@@ -6,6 +6,8 @@ import crypto from 'crypto';
 import { QueryTypes } from 'sequelize';
 import { runPostRestoreHealing } from '../utils/postRestoreHealing';
 import { MASTER_NATURAL_KEYS, findExistingMasterByNaturalKey } from '../utils/masterDedupe';
+import { getOutletBackupKey, openPortableBackup, portableArchiveOutlet, sealPortableBackup } from './outletBackupKeys';
+import { completeOutletFormat } from './completeOutletBackup.service';
 
 const rootDir = require('../utils/runtimeDataRoot')();
 const canonicalRootDir = path.basename(rootDir) === 'backend' ? path.dirname(rootDir) : rootDir;
@@ -30,9 +32,13 @@ export function encryptFambakBuffer(gzBuffer: Buffer): Buffer {
 /**
  * Decrypt a secured proprietary .fambak buffer or backward-compatible unencrypted archive
  */
-export function decryptFambakBuffer(inputBuffer: Buffer): string {
+export function decryptFambakBuffer(inputBuffer: Buffer, maxOutputLength?: number): string {
   if (!inputBuffer || inputBuffer.length === 0) {
     throw new Error('Empty backup archive payload.');
+  }
+  const portableOutlet = portableArchiveOutlet(inputBuffer);
+  if (portableOutlet) {
+    return zlib.gunzipSync(openPortableBackup(inputBuffer, portableOutlet), { maxOutputLength }).toString('utf8');
   }
 
   // 1. Check for proprietary secured FAMBAK_SECURED_V3 header
@@ -49,7 +55,7 @@ export function decryptFambakBuffer(inputBuffer: Buffer): string {
       try {
         const decipher = crypto.createDecipheriv('aes-256-cbc', getFambakKey(secret), iv);
         const decryptedGz = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-        return zlib.gunzipSync(decryptedGz).toString('utf8');
+        return zlib.gunzipSync(decryptedGz, { maxOutputLength }).toString('utf8');
       } catch (_) {}
     }
     throw new Error('Could not decrypt this .fambak archive. For new portable backups, configure the same FAMBAK_SHARED_SECRET on both servers. An older archive may require its original key in FAMBAK_RESTORE_SECRET.');
@@ -57,7 +63,7 @@ export function decryptFambakBuffer(inputBuffer: Buffer): string {
 
   // 2. Check for standard gzip (magic bytes 0x1f, 0x8b) for seamless backward compatibility
   if (inputBuffer.length >= 2 && inputBuffer[0] === 0x1f && inputBuffer[1] === 0x8b) {
-    return zlib.gunzipSync(inputBuffer).toString('utf8');
+    return zlib.gunzipSync(inputBuffer, { maxOutputLength }).toString('utf8');
   }
 
   // 3. Plain UTF-8 JSON text fallback
@@ -818,7 +824,7 @@ export class TenantBackupService {
     // 2. Direct Outlet Isolated Storage Check (storage/outlets/<outletCode>/backups)
     // Enterprise console downloads may have no outlet in the session.
     const exportOutletCode = isSuperAdmin
-      ? /^(?:tenant_backup|outlet_backup)_([a-z0-9_-]+)_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.(?:posbak|fambak)$/i.exec(sanitized)?.[1]
+      ? /^(?:tenant_backup|outlet_backup)_([a-z0-9_-]+)_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:-complete-[0-9a-f]{8})?\.(?:posbak|fambak)$/i.exec(sanitized)?.[1]
       : undefined;
     for (const code of new Set([outletCode, exportOutletCode])) {
       if (!code || code === 'ALL') continue;
@@ -1285,7 +1291,11 @@ export class TenantBackupService {
 
     const jsonString = JSON.stringify(payload);
     const compressedBuffer = zlib.gzipSync(Buffer.from(jsonString, 'utf8'), { level: 9 });
-    const securedBuffer = encryptFambakBuffer(compressedBuffer);
+    const portableOutlet = isAll ? null : String(outletsList[0].code);
+    const portableKey = portableOutlet ? getOutletBackupKey(portableOutlet) : null;
+    const securedBuffer = portableKey && portableOutlet
+      ? sealPortableBackup(compressedBuffer, portableOutlet, portableKey)
+      : encryptFambakBuffer(compressedBuffer);
     const filePath = path.join(targetDirectory, filename);
     await fsPromises.writeFile(filePath, securedBuffer);
 
@@ -1446,6 +1456,11 @@ export class TenantBackupService {
     }
 
     const scope: 'ALL' | 'OUTLET' = payload.scope === 'ALL' || (outlets.length > 1) ? 'ALL' : 'OUTLET';
+    const portableOutlet = portableArchiveOutlet(fileBuffer);
+    if (portableOutlet && (scope !== 'OUTLET' || outlets.length !== 1 ||
+        String(outlets[0].code || '').trim().toUpperCase() !== portableOutlet)) {
+      throw new Error('The portable archive contents do not match its outlet.');
+    }
 
     return {
       format: payload.format || 'FAMALTH_ARCHIVE',
@@ -1503,6 +1518,9 @@ export class TenantBackupService {
     }
 
     const payload = JSON.parse(jsonText);
+    if (payload.format === completeOutletFormat) {
+      throw new Error('Restore this complete outlet .fambak from the selected outlet row in the Software Owner Console.');
+    }
     const tables = payload.tables || {};
     let totalRecordsRestored = 0;
     const tablesRestored: string[] = [];

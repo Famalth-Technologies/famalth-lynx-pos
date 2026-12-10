@@ -130,12 +130,13 @@ class ApiClient {
     Stream<List<int>> bytes,
     int length, {
     required Duration timeout,
+    String contentType = 'application/zip',
   }) async {
     final client = http.Client();
     try {
       final request = http.StreamedRequest('POST', _uri(path))
         ..headers.addAll(await _headers(path))
-        ..headers['Content-Type'] = 'application/zip'
+        ..headers['Content-Type'] = contentType
         ..contentLength = length;
       final response = await Future.wait([
         client.send(request).then(http.Response.fromStream),

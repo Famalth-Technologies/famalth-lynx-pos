@@ -31,6 +31,7 @@ class RecoveryController {
     String? outletCode,
     String? contactStr,
     bool isResend = false,
+    bool provisionBackupKey = false,
   }) async {
     try {
       final res = await ApiClient.post(
@@ -41,6 +42,7 @@ class RecoveryController {
           if (contactStr != null && contactStr.isNotEmpty)
             'contactStr': contactStr,
           'isResend': isResend,
+          if (provisionBackupKey) 'provisionBackupKey': true,
         },
         timeout: const Duration(minutes: 5),
       );

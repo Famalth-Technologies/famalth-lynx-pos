@@ -832,6 +832,79 @@ class _ManageBackupsDialogState extends State<_ManageBackupsDialog> {
     } catch (_) {}
   }
 
+  Future<bool> _ensurePortableOutletKey() async {
+    final status = await ApiClient.post('/api/backup/outlet-key', {'action': 'status'}, silent: true);
+    if (status?['ready'] == true) return true;
+    if (!mounted) return false;
+
+    final input = TextEditingController();
+    String? challenge;
+    String? error;
+    bool sending = false;
+    try {
+      return await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, update) => AlertDialog(
+            title: const Text('Verify email for portable backups'),
+            content: TextField(
+              controller: input,
+              enabled: !sending,
+              keyboardType: challenge == null ? TextInputType.emailAddress : TextInputType.number,
+              decoration: InputDecoration(
+                labelText: challenge == null ? 'Registered admin email' : 'Email verification code',
+                errorText: error,
+                errorMaxLines: 3,
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: sending ? null : () => Navigator.pop(dialogContext, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: sending ? null : () async {
+                  final value = input.text.trim();
+                  if (value.isEmpty) return;
+                  update(() { sending = true; error = null; });
+                  try {
+                    final res = await ApiClient.post('/api/backup/outlet-key', {
+                      'action': challenge == null ? 'request' : 'verify',
+                      if (challenge == null) 'email': value,
+                      if (challenge != null) 'challenge': challenge,
+                      if (challenge != null) 'otp': value,
+                    }, silent: true, timeout: const Duration(minutes: 2));
+                    if (!dialogContext.mounted) return;
+                    if (res?['ready'] == true) {
+                      Navigator.pop(dialogContext, true);
+                      return;
+                    }
+                    final next = res?['challenge'];
+                    if (next is! String || next.isEmpty) {
+                      throw Exception(res?['message'] ?? 'Email verification failed.');
+                    }
+                    input.clear();
+                    update(() { challenge = next; sending = false; });
+                  } catch (e) {
+                    if (dialogContext.mounted) {
+                      update(() { error = e.toString().replaceFirst('Exception: ', ''); sending = false; });
+                    }
+                  }
+                },
+                child: sending
+                    ? const SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : Text(challenge == null ? 'Send code' : 'Verify'),
+              ),
+            ],
+          ),
+        ),
+      ) ?? false;
+    } finally {
+      input.dispose();
+    }
+  }
+
   Future<void> _takeFambakBackup() async {
     final isAll = _backupScope == 'ALL';
     final initialMsg = isAll
@@ -840,6 +913,8 @@ class _ManageBackupsDialogState extends State<_ManageBackupsDialog> {
     _startActionProgress(initialMsg, isRestore: false);
 
     try {
+      if (!isAll && !AppConfig.isCloudServer && !await _ensurePortableOutletKey()) return;
+      if (!mounted) return;
       final result = await BackupService.createFambakBackup(
         scope: _backupScope,
         outletCode: _currentOutletCode,

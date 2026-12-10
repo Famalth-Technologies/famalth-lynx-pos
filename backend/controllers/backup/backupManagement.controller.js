@@ -1,11 +1,44 @@
 "use strict";
+var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    var desc = Object.getOwnPropertyDescriptor(m, k);
+    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
+      desc = { enumerable: true, get: function() { return m[k]; } };
+    }
+    Object.defineProperty(o, k2, desc);
+}) : (function(o, m, k, k2) {
+    if (k2 === undefined) k2 = k;
+    o[k2] = m[k];
+}));
+var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
+    Object.defineProperty(o, "default", { enumerable: true, value: v });
+}) : function(o, v) {
+    o["default"] = v;
+});
+var __importStar = (this && this.__importStar) || (function () {
+    var ownKeys = function(o) {
+        ownKeys = Object.getOwnPropertyNames || function (o) {
+            var ar = [];
+            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
+            return ar;
+        };
+        return ownKeys(o);
+    };
+    return function (mod) {
+        if (mod && mod.__esModule) return mod;
+        var result = {};
+        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
+        __setModuleDefault(result, mod);
+        return result;
+    };
+})();
 var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.BackupManagementController = void 0;
 const sequelize_1 = require("sequelize");
-const tenantBackup_service_1 = __importDefault(require("../../services/tenantBackup.service"));
+const tenantBackup_service_1 = __importStar(require("../../services/tenantBackup.service"));
 const dataRetention_service_1 = __importDefault(require("../../services/dataRetention.service"));
 const storageQuota_service_1 = __importDefault(require("../../services/storageQuota.service"));
 const fs_1 = __importDefault(require("fs"));
@@ -19,6 +52,10 @@ const restore_1 = require("../../modules/restore");
 const driveService_1 = require("../../modules/driveService");
 const configManager_1 = __importDefault(require("../../utils/configManager"));
 const recoveryDirectory_1 = require("../public/recoveryDirectory");
+const completeOutletBackup_service_1 = require("../../services/completeOutletBackup.service");
+const outletBackupKeys_1 = require("../../services/outletBackupKeys");
+const zlib_1 = require("zlib");
+const util_1 = require("util");
 const { sendMail } = require('../../services/email.service');
 const jwtUtil = require('../../utils/jwt.util');
 const { isCloudEnvironment } = require('../../utils/backupTracker');
@@ -26,6 +63,27 @@ const { getBaseUrl } = require('../../utils/urlHelper');
 const serverDataRoot = require('../../utils/runtimeDataRoot')();
 const enterpriseBackupDir = path_1.default.join(path_1.default.basename(serverDataRoot) === 'backend' ? path_1.default.dirname(serverDataRoot) : serverDataRoot, 'backups');
 const enterpriseZipName = /^famalth-enterprise-backup-[\w.-]+\.zip$/i;
+const gzipArchive = (0, util_1.promisify)(zlib_1.gzip);
+const completeOutletUploadLimit = 100 * 1024 * 1024;
+const completeOutletDecodedLimit = 256 * 1024 * 1024;
+async function consoleOutlet(req, res) {
+    if (!['SUPER_ADMIN', 'ENTERPRISE_ADMIN'].includes(String(req.user?.role || '').toUpperCase())) {
+        res.status(403).json({ success: false, message: 'Enterprise administrator access required.' });
+        return null;
+    }
+    const id = Number(req.params.outletId);
+    if (!Number.isSafeInteger(id) || id < 1) {
+        res.status(400).json({ success: false, message: 'Select a valid outlet.' });
+        return null;
+    }
+    const db = req.propertyDb.sequelize || req.propertyDb;
+    const [outlet] = await db.query('SELECT id, outlet_code FROM public.outlets WHERE id = $1', { bind: [id], type: sequelize_1.QueryTypes.SELECT });
+    if (!outlet?.outlet_code) {
+        res.status(404).json({ success: false, message: 'The selected outlet was not found.' });
+        return null;
+    }
+    return { db, id, code: String(outlet.outlet_code) };
+}
 function formatBytes(bytes, decimals = 2) {
     if (bytes === 0)
         return '0 Bytes';
@@ -38,6 +96,82 @@ function formatBytes(bytes, decimals = 2) {
 const storageStatsCache = new Map();
 const STATS_CACHE_TTL_MS = 60 * 1000; // 60s memory cache to guarantee instant sub-second response
 class BackupManagementController {
+    static async exportCompleteOutlet(req, res) {
+        try {
+            const outlet = await consoleOutlet(req, res);
+            if (!outlet)
+                return;
+            const key = (0, outletBackupKeys_1.getOutletBackupKey)(outlet.code);
+            if (!key) {
+                return res.status(400).json({ success: false, message: 'Verify the outlet’s registered admin email to enable encrypted exports.' });
+            }
+            req.setTimeout(45 * 60_000);
+            res.setTimeout(45 * 60_000);
+            const snapshot = await (0, completeOutletBackup_service_1.captureCompleteOutlet)(outlet.db, outlet.id, outlet.code);
+            const totalRecords = Object.values(snapshot).reduce((sum, entry) => sum + entry.count, 0);
+            const json = JSON.stringify({
+                format: completeOutletBackup_service_1.completeOutletFormat, outletId: outlet.id, outletCode: outlet.code, snapshot,
+            });
+            if (Buffer.byteLength(json) > completeOutletDecodedLimit) {
+                return res.status(413).json({ success: false, message: 'This outlet exceeds the console archive data limit.' });
+            }
+            const data = await gzipArchive(json);
+            const bytes = (0, outletBackupKeys_1.sealPortableBackup)(data, outlet.code, key);
+            if (bytes.length > completeOutletUploadLimit) {
+                return res.status(413).json({ success: false, message: 'This outlet archive exceeds the 100 MB console restore limit.' });
+            }
+            const timestamp = new Date().toISOString().slice(0, 19).replace('T', '_').replace(/:/g, '-');
+            const filename = `outlet_backup_${outlet.code}_${timestamp}-complete-${crypto_1.default.randomBytes(4).toString('hex')}.fambak`;
+            const { backupsDir } = storageQuota_service_1.default.getTenantStoragePaths(outlet.code);
+            await promises_1.default.writeFile(path_1.default.join(backupsDir, filename), bytes, { flag: 'wx', mode: 0o600 });
+            storageStatsCache.clear();
+            return res.json({ success: true, message: `Exported ${totalRecords} outlet records.`, data: {
+                    filename, totalRecords, downloadUrl: `/api/backup/download/${encodeURIComponent(filename)}`,
+                } });
+        }
+        catch (err) {
+            console.error('exportCompleteOutlet error:', err);
+            return res.status(500).json({ success: false, message: err.message || 'Outlet export failed.' });
+        }
+    }
+    static async restoreCompleteOutlet(req, res) {
+        try {
+            const outlet = await consoleOutlet(req, res);
+            if (!outlet)
+                return;
+            if (!req.is('application/octet-stream') || req.query.confirm !== 'true') {
+                return res.status(400).json({ success: false, message: 'Confirm the selected outlet and upload its complete .fambak archive.' });
+            }
+            req.setTimeout(45 * 60_000);
+            res.setTimeout(45 * 60_000);
+            const chunks = [];
+            let length = 0;
+            if (Number(req.headers['content-length']) > completeOutletUploadLimit) {
+                return res.status(413).json({ success: false, message: 'The outlet backup exceeds the 100 MB restore limit.' });
+            }
+            for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+                length += chunk.length;
+                if (length > completeOutletUploadLimit)
+                    return res.status(413).json({ success: false, message: 'The outlet backup exceeds the 100 MB restore limit.' });
+                chunks.push(chunk);
+            }
+            const bytes = Buffer.concat(chunks, length);
+            if ((0, outletBackupKeys_1.portableArchiveOutlet)(bytes) !== (0, outletBackupKeys_1.canonicalBackupOutlet)(outlet.code)) {
+                return res.status(400).json({ success: false, message: 'Select a complete outlet .fambak exported from the Software Owner Console.' });
+            }
+            const archive = JSON.parse((0, tenantBackup_service_1.decryptFambakBuffer)(bytes, completeOutletDecodedLimit));
+            if (archive.format !== completeOutletBackup_service_1.completeOutletFormat || archive.outletCode !== outlet.code || archive.outletId !== outlet.id) {
+                return res.status(400).json({ success: false, message: 'This archive must be a complete backup of the selected outlet on this server.' });
+            }
+            const data = await (0, completeOutletBackup_service_1.restoreCompleteOutlet)(outlet.db, outlet.id, outlet.code, archive.snapshot);
+            storageStatsCache.clear();
+            return res.json({ success: true, message: `Restored and verified ${data.totalRecordsRestored} outlet records.`, data });
+        }
+        catch (err) {
+            console.error('restoreCompleteOutlet error:', err);
+            return res.status(400).json({ success: false, message: err.message || 'Outlet restore failed.' });
+        }
+    }
     static invalidateStatsCache() {
         storageStatsCache.clear();
     }

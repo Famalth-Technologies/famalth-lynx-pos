@@ -8,6 +8,8 @@ const { spawn } = require('child_process');
 const { randomBytes, randomInt } = require('crypto');
 const { findRecoveryOutlet, findRecoveryOutletsByContact, usesControlPlaneRecovery } = require('./recoveryDirectory');
 const { TenantBackupService } = require('../../services/tenantBackup.service');
+const { callBackupKeyService } = require('./backupKeyRecovery');
+const { canonicalBackupOutlet, saveOutletBackupKey } = require('../../services/outletBackupKeys');
 const rootDir = require('../../utils/runtimeDataRoot')();
 
 const CLIENT_FILE = path.join(rootDir, "client.json");
@@ -16,6 +18,7 @@ const { sendOutletRecoveryEmail } = require("../../modules/emailService");
 
 const OTP_STORE_FILE = path.join(rootDir, "data", "otp_store.json");
 const recoveryTickets = new Map<string, { folderId: string | null; clientData: any; expires: number; emailVerified: boolean }>();
+const driveKeyChallenges = new Map<string, { challenge: string; email: string; expires: number }>();
 
 function issueRecoveryTicket(folderId: string | null, clientData: any, emailVerified = false) {
     const now = Date.now();
@@ -276,6 +279,16 @@ async function requestRecoveryOtp(req, res) {
             }
             targetEmail = response.client.contact_email;
             if (!targetEmail) throw new Error("No recovery email is registered to this outlet.");
+            if (req.body.provisionBackupKey === true && !usesControlPlaneRecovery()) {
+                const code = canonicalBackupOutlet(outletCode);
+                const broker = await callBackupKeyService('request-otp', { outletCode: code, email: targetEmail });
+                const now = Date.now();
+                for (const [id, entry] of driveKeyChallenges) {
+                    if (entry.expires <= now) driveKeyChallenges.delete(id);
+                }
+                driveKeyChallenges.set(code, { challenge: broker.challenge, email: normalizeValue(targetEmail), expires: now + 600_000 });
+                return res.json({ success: true, message: broker.message });
+            }
         }
         // Scenario B: User forgot Outlet Code, provided Email/Phone
         else if (contactStr) {
@@ -448,6 +461,25 @@ async function verifyRecoveryOtp(req, res) {
 
     try {
         if (!otp) throw new Error("OTP code is required.");
+        if (outletCode && !usesControlPlaneRecovery()) {
+            const code = canonicalBackupOutlet(outletCode);
+            const portable = driveKeyChallenges.get(code);
+            if (portable && portable.expires > Date.now()) {
+                const response = await findRecoveryOutlet(req.propertyDb, code);
+                if (!response || normalizeValue(response.client.contact_email) !== portable.email) {
+                    throw new Error('Outlet registration changed. Request a new email code.');
+                }
+                const broker = await callBackupKeyService('verify-otp', { challenge: portable.challenge, otp });
+                driveKeyChallenges.delete(code);
+                if (broker.outletCode !== code) throw new Error('The verified key does not match this outlet.');
+                saveOutletBackupKey(code, broker.key);
+                delete response.client.recovery_pin_hash;
+                return res.json({
+                    success: true, clientData: response.client,
+                    recovery_token: issueRecoveryTicket(response.folderId, response.client, true),
+                });
+            }
+        }
 
         const otpStore = readOtpStore();
         pruneExpiredOtps(otpStore);

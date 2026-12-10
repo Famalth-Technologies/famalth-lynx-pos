@@ -1,5 +1,6 @@
 import express from 'express';
 import BackupManagementController from '../controllers/backup/backupManagement.controller';
+import { enrollLocalOutletBackupKey } from '../controllers/public/backupKeyRecovery';
 
 const rawAuth = require('../middlewares/auth.middleware');
 const authMiddleware = rawAuth.authMiddleware || rawAuth.default || rawAuth;
@@ -78,9 +79,12 @@ router.post('/system-backup', authMiddleware, BackupManagementController.createS
 
 // 7. Enterprise restore full system backup (Super Admin)
 router.post('/restore-system-backup', authMiddleware, BackupManagementController.restoreSystemBackup);
+router.post('/outlets/:outletId/export', authMiddleware, BackupManagementController.exportCompleteOutlet);
+router.post('/outlets/:outletId/restore', authMiddleware, BackupManagementController.restoreCompleteOutlet);
 
 // 8. Granular .fambak archive backup (All Outlets or Scoped Outlet)
 router.post('/create-fambak', authMiddleware, outletMiddleware, BackupManagementController.createFambakBackup);
+router.post('/outlet-key', authMiddleware, outletMiddleware, enrollLocalOutletBackupKey);
 
 // 9. Pre-inspect backup manifest
 router.post('/inspect-backup', authMiddleware, outletMiddleware, BackupManagementController.inspectBackupManifest);

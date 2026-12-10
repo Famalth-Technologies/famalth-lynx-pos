@@ -5,6 +5,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const express_1 = __importDefault(require("express"));
 const backupManagement_controller_1 = __importDefault(require("../controllers/backup/backupManagement.controller"));
+const backupKeyRecovery_1 = require("../controllers/public/backupKeyRecovery");
 const rawAuth = require('../middlewares/auth.middleware');
 const authMiddleware = rawAuth.authMiddleware || rawAuth.default || rawAuth;
 const rawOutlet = require('../middlewares/outlet.middleware');
@@ -68,8 +69,11 @@ router.delete('/:filename', authMiddleware, outletMiddleware, backupManagement_c
 router.post('/system-backup', authMiddleware, backupManagement_controller_1.default.createSystemBackup);
 // 7. Enterprise restore full system backup (Super Admin)
 router.post('/restore-system-backup', authMiddleware, backupManagement_controller_1.default.restoreSystemBackup);
+router.post('/outlets/:outletId/export', authMiddleware, backupManagement_controller_1.default.exportCompleteOutlet);
+router.post('/outlets/:outletId/restore', authMiddleware, backupManagement_controller_1.default.restoreCompleteOutlet);
 // 8. Granular .fambak archive backup (All Outlets or Scoped Outlet)
 router.post('/create-fambak', authMiddleware, outletMiddleware, backupManagement_controller_1.default.createFambakBackup);
+router.post('/outlet-key', authMiddleware, outletMiddleware, backupKeyRecovery_1.enrollLocalOutletBackupKey);
 // 9. Pre-inspect backup manifest
 router.post('/inspect-backup', authMiddleware, outletMiddleware, backupManagement_controller_1.default.inspectBackupManifest);
 router.post('/outlet-drive-backup', authMiddleware, outletMiddleware, backupManagement_controller_1.default.downloadOutletDriveBackup);

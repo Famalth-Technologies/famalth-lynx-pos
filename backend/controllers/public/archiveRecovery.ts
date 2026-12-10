@@ -1,11 +1,16 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { TenantBackupService } from '../../services/tenantBackup.service';
 import { sendEmail } from '../../modules/emailService';
-import { findRecoveryOutlet } from './recoveryDirectory';
+import { findRecoveryOutlet, usesControlPlaneRecovery } from './recoveryDirectory';
+import { callBackupKeyService } from './backupKeyRecovery';
+import { isSecuredOutletArchive, portableArchiveOutlet, saveOutletBackupKey } from '../../services/outletBackupKeys';
 const ttl = 10 * 60 * 1000;
 const pending = new Map<string, {
     outlet: string; email: string; digest: string; otp: string; expires: number;
     sentAt: number; attempts: number; verified: boolean;
+}>();
+const portableChallenges = new Map<string, {
+    outlet: string; digest: string; brokerId: string; expires: number; verified: boolean; busy: boolean;
 }>();
 
 function parseArchive(body: any): Buffer {
@@ -14,7 +19,7 @@ function parseArchive(body: any): Buffer {
         throw new Error('Select a .fambak backup archive.');
     }
     const bytes = Buffer.from(body.base64, 'base64');
-    if (!bytes.subarray(0, 18).equals(Buffer.from('FAMBAK_SECURED_V3\n'))) {
+    if (!isSecuredOutletArchive(bytes)) {
         throw new Error('The selected file is not a secured .fambak archive.');
     }
     return bytes;
@@ -32,6 +37,19 @@ async function registeredEmail(db: any, code: string): Promise<string> {
 export async function requestArchiveOtp(req: any, res: any) {
     try {
         const bytes = parseArchive(req.body);
+        const portableOutlet = portableArchiveOutlet(bytes);
+        if (portableOutlet && !usesControlPlaneRecovery()) {
+            const email = String(req.body?.email || '').trim().toLowerCase();
+            const broker = await callBackupKeyService('request-otp', { outletCode: portableOutlet, email });
+            const now = Date.now();
+            for (const [id, record] of portableChallenges) {
+                if (record.expires <= now) portableChallenges.delete(id);
+            }
+            const id = randomBytes(32).toString('hex');
+            portableChallenges.set(id, { outlet: portableOutlet, digest: digest(bytes), brokerId: broker.challenge,
+                expires: now + ttl, verified: false, busy: false });
+            return res.json({ success: true, challenge: id, message: broker.message });
+        }
         const manifest = await TenantBackupService.inspectBackupManifest(bytes);
         if (manifest.scope !== 'OUTLET' || manifest.outlets.length !== 1) {
             return res.status(400).json({ success: false, message: 'Select a single-outlet .fambak backup.' });
@@ -66,8 +84,26 @@ export async function requestArchiveOtp(req: any, res: any) {
     }
 }
 
-export function verifyArchiveOtp(req: any, res: any) {
+export async function verifyArchiveOtp(req: any, res: any) {
     const challenge = String(req.body?.challenge || '');
+    const portable = portableChallenges.get(challenge);
+    if (portable) {
+        if (portable.verified || portable.busy || portable.expires <= Date.now()) {
+            return res.status(403).json({ success: false, message: 'Request a new restore code.' });
+        }
+        portable.busy = true;
+        try {
+            const result = await callBackupKeyService('verify-otp', { challenge: portable.brokerId, otp: req.body?.otp });
+            if (result.outletCode !== portable.outlet) throw new Error('The verified key does not match this outlet.');
+            saveOutletBackupKey(portable.outlet, result.key);
+            portable.verified = true;
+            return res.json({ success: true });
+        } catch (error: any) {
+            return res.status(403).json({ success: false, message: error.message || 'Unable to verify the backup code.' });
+        } finally {
+            portable.busy = false;
+        }
+    }
     const record = pending.get(challenge);
     if (!record || record.verified || record.expires <= Date.now()) {
         return res.status(403).json({ success: false, message: 'Request a new restore code.' });
@@ -83,7 +119,8 @@ export function verifyArchiveOtp(req: any, res: any) {
 
 export async function restoreAuthorizedArchive(req: any, res: any) {
     const challenge = String(req.body?.challenge || '');
-    const record = pending.get(challenge);
+    const portable = portableChallenges.get(challenge);
+    const record = portable || pending.get(challenge);
     if (!record?.verified || record.expires <= Date.now()) {
         return res.status(403).json({ success: false, message: 'Verify the registered admin email before restoring.' });
     }
@@ -92,9 +129,15 @@ export async function restoreAuthorizedArchive(req: any, res: any) {
         if (record.digest !== digest(bytes)) {
             return res.status(403).json({ success: false, message: 'The selected backup changed. Verify the email again.' });
         }
-        pending.delete(challenge);
-        if (await registeredEmail(req.propertyDb, record.outlet) !== record.email) {
+        if (portable) portableChallenges.delete(challenge);
+        else pending.delete(challenge);
+        if ('email' in record && await registeredEmail(req.propertyDb, record.outlet) !== record.email) {
             return res.status(403).json({ success: false, message: 'The registered email changed. Verify the outlet again.' });
+        }
+        const manifest = await TenantBackupService.inspectBackupManifest(bytes);
+        if (manifest.scope !== 'OUTLET' || manifest.outlets.length !== 1 ||
+            String(manifest.outlets[0].code || '').trim().toUpperCase() !== record.outlet) {
+            return res.status(403).json({ success: false, message: 'The archive does not belong to the verified outlet.' });
         }
         const result = await TenantBackupService.restoreFambakBackup(req.propertyDb, bytes, {
             scope: 'OUTLET', selectedOutletCode: record.outlet,

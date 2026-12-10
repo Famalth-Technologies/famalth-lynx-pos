@@ -17,6 +17,7 @@ const {
   recoverUsername
 } = require('../modules/passwordRecoveryController');
 const { requestSetupOtp, verifySetupOtp } = require('../modules/verificationController');
+const { requestBackupKeyOtp, verifyBackupKeyOtp } = require('../controllers/public/backupKeyRecovery');
 
 router.post('/outlet/check', outletCtrl.checkOutlet);
 router.post('/outlet/heartbeat', outletCtrl.heartbeat);
@@ -59,6 +60,8 @@ router.post('/recovery/verify-pin', verifyOutletForRecovery);
 router.post('/recovery/execute', executeFullSystemRecovery);
 router.post('/recovery/request-otp', requestRecoveryOtp);
 router.post('/recovery/verify-otp', verifyRecoveryOtp);
+router.post('/backup-key/request-otp', requestBackupKeyOtp);
+router.post('/backup-key/verify-otp', verifyBackupKeyOtp);
 router.post('/system/check-update', checkSystemUpdate);
 router.post('/emergency-reset/recover-username', recoverUsername);
 router.post('/emergency-reset/request-otp', requestPasswordResetOtp);
