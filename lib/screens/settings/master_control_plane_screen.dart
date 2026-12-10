@@ -1178,17 +1178,19 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
     setState(() => _outletBackupsInProgress.add(outletId));
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Generating isolated .posbak backup for $outletName ($outletCode)...'),
+        content: Text('Generating .fambak backup for $outletName ($outletCode)...'),
         backgroundColor: const Color(0xFF0284C7),
       ),
     );
 
     try {
-      final res = await ApiClient.post('/api/backup/tenant-backup?outlet_id=$outletId', {});
+      final res = await ApiClient.post('/api/backup/create-fambak?outlet_id=$outletId', {
+        'scope': 'OUTLET',
+      }, timeout: const Duration(minutes: 15));
       if (res != null && res['success'] == true) {
         if (!mounted) return;
         final downloadUrl = res['data']?['downloadUrl'] ?? '';
-        final filename = res['data']?['filename'] ?? '${outletCode}_backup.posbak';
+        final filename = res['data']?['filename'] ?? '${outletCode}_backup.fambak';
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text('Backup ready: ${res['message'] ?? 'Snapshot secured'}'),
@@ -4762,7 +4764,7 @@ class _MasterControlPlaneScreenState extends State<MasterControlPlaneScreen> wit
                           icon: isExporting
                               ? _storageActionProgress('Exporting backup', size: 14)
                               : const Icon(Icons.download_rounded, size: 14),
-                          label: Text(isExporting ? 'Exporting .posbak…' : 'Export .posbak'),
+                          label: Text(isExporting ? 'Exporting .fambak…' : 'Export .fambak'),
                           onPressed: isExporting ? null : () => _triggerOutletBackup(outletId, oCode, oName),
                         ),
                       ),

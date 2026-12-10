@@ -137,8 +137,14 @@ class BackupManagementController {
             const outletMeta = req.outlet;
             const outletId = Number(outletMeta?.id);
             const outletCode = String(outletMeta?.outlet_code || outletMeta?.code || `OUT_${outletId}`);
+            const role = String(req.user?.role || '').toUpperCase();
+            if (!outletId || (!['SUPER_ADMIN', 'ENTERPRISE_ADMIN'].includes(role) && outletId !== Number(req.user?.outlet_id))) {
+                return res.status(403).json({ success: false, message: 'You can only back up your own outlet.' });
+            }
             BackupManagementController.invalidateStatsCache();
-            const result = await tenantBackup_service_1.default.createTenantBackup(activeDb, outletId, outletCode, outletMeta);
+            const result = await tenantBackup_service_1.default.createFambakBackup(activeDb, {
+                scope: 'OUTLET', outletId, outletCode, outletMeta,
+            });
             return res.json({
                 success: true,
                 message: `Tenant backup package created successfully (${result.totalRecords} records secured).`,

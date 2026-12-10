@@ -56,7 +56,7 @@ const router = express_1.default.Router();
 router.get('/storage-stats', authMiddleware, outletMiddleware, backupManagement_controller_1.default.getStorageStats);
 // 1b. Enterprise console complete & outlet-wise storage analytics
 router.get('/enterprise-storage', authMiddleware, backupManagement_controller_1.default.getEnterpriseStorageStats);
-// 2. Take tenant-isolated backup (Downloadable .posbak)
+// 2. Compatibility endpoint for creating a single-outlet .fambak.
 router.post('/tenant-backup', authMiddleware, outletMiddleware, backupManagement_controller_1.default.createTenantBackup);
 // 3. Direct download backup file
 router.get('/download/:filename', downloadAuthMiddleware, backupManagement_controller_1.default.downloadBackup);

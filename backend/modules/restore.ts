@@ -191,6 +191,7 @@ async function downloadFambak(folderId: string): Promise<Buffer> {
     }
     if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
         try {
+            const signal = AbortSignal.timeout(45_000);
             const { google } = require('googleapis');
             const auth = new google.auth.GoogleAuth({ scopes: ['https://www.googleapis.com/auth/drive.readonly'] });
             const drive = google.drive({ version: 'v3', auth });
@@ -201,10 +202,10 @@ async function downloadFambak(folderId: string): Promise<Buffer> {
                     orderBy: 'createdTime desc',
                     fields: 'nextPageToken,files(id,name)', pageToken,
                     supportsAllDrives: true, includeItemsFromAllDrives: true
-                });
+                }, { signal });
                 const file = data.files?.find((entry: any) => entry.id && /\.fambak$/i.test(entry.name || ''));
                 if (file) {
-                    const download = await drive.files.get({ fileId: file.id, alt: 'media', supportsAllDrives: true }, { responseType: 'arraybuffer' });
+                    const download = await drive.files.get({ fileId: file.id, alt: 'media', supportsAllDrives: true }, { responseType: 'arraybuffer', signal });
                     if (download.data?.byteLength) return Buffer.from(download.data);
                     break;
                 }
@@ -214,14 +215,24 @@ async function downloadFambak(folderId: string): Promise<Buffer> {
             console.warn('[RESTORE] Direct Drive download failed. Trying the configured backup service.');
         }
     }
+    let result: any;
     try {
-        const result = await sendToGoogleScript({ action: 'download_latest_backup', folderId, format: 'fambak' });
-        if (typeof result?.base64 === 'string' && /\.fambak$/i.test(result.filename || '')) {
-            const bytes = Buffer.from(result.base64, 'base64');
-            if (bytes.length) return bytes;
+        result = await sendToGoogleScript({ action: 'download_latest_backup', folderId, format: 'fambak' });
+    } catch (error: any) {
+        const message = String(error?.message || '');
+        if (/timed out|no \.fambak backup/i.test(message)) throw error;
+        if (/no encrypted backup files|backup_\*\.enc/i.test(message)) {
+            throw new Error('The deployed Google backup script only supports legacy backups. Update the Apps Script web app deployment to enable .fambak downloads.');
         }
-    } catch (_) {}
-    throw new Error('No .fambak archive could be downloaded from the verified outlet’s Drive folder. Check that the folder contains a .fambak and that the backup service supports .fambak downloads. You can also restore a downloaded copy from Restore Backup.');
+        throw new Error('Google Drive could not read the outlet backup. Check the deployed script’s access to the verified outlet folder, or upload a downloaded .fambak file.', { cause: error });
+    }
+    if (/\.enc$/i.test(result?.filename || '')) {
+        throw new Error('The deployed Google backup script returned a legacy .enc file. Update the Apps Script web app deployment to enable .fambak downloads.');
+    }
+    const bytes = typeof result?.base64 === 'string' && /\.fambak$/i.test(result.filename || '')
+        ? Buffer.from(result.base64, 'base64') : null;
+    if (bytes?.length) return bytes;
+    throw new Error('Google Drive returned an empty or invalid .fambak download. Download the file from Drive and upload it from Restore Backup.');
 }
 
 export async function downloadVerifiedOutletBackup(folderId: string, outletCode: string): Promise<Buffer> {

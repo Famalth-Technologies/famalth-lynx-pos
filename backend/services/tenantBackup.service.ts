@@ -20,7 +20,7 @@ function getFambakKey(secret = process.env.BACKUP_SECRET || 'my_super_secret_key
  * Encrypt a gzipped JSON buffer into a secured proprietary .fambak archive
  */
 export function encryptFambakBuffer(gzBuffer: Buffer): Buffer {
-  const key = getFambakKey();
+  const key = getFambakKey(process.env.FAMBAK_SHARED_SECRET || undefined);
   const iv = crypto.randomBytes(16);
   const cipher = crypto.createCipheriv('aes-256-cbc', key, iv);
   const encrypted = Buffer.concat([cipher.update(gzBuffer), cipher.final()]);
@@ -39,7 +39,11 @@ export function decryptFambakBuffer(inputBuffer: Buffer): string {
   if (inputBuffer.length > FAMBAK_MAGIC.length + 16 && inputBuffer.subarray(0, FAMBAK_MAGIC.length).equals(FAMBAK_MAGIC)) {
     const iv = inputBuffer.subarray(FAMBAK_MAGIC.length, FAMBAK_MAGIC.length + 16);
     const ciphertext = inputBuffer.subarray(FAMBAK_MAGIC.length + 16);
-    const secrets = new Set([process.env.BACKUP_SECRET || 'my_super_secret_key', process.env.FAMBAK_RESTORE_SECRET]);
+    const secrets = new Set([
+      process.env.FAMBAK_SHARED_SECRET,
+      process.env.BACKUP_SECRET || 'my_super_secret_key',
+      process.env.FAMBAK_RESTORE_SECRET,
+    ]);
     for (const secret of secrets) {
       if (!secret) continue;
       try {
@@ -48,7 +52,7 @@ export function decryptFambakBuffer(inputBuffer: Buffer): string {
         return zlib.gunzipSync(decryptedGz).toString('utf8');
       } catch (_) {}
     }
-    throw new Error('Could not decrypt this .fambak archive. Set FAMBAK_RESTORE_SECRET on the destination server to the source server’s BACKUP_SECRET, then restart the destination server. If the keys already match, download a fresh copy of the backup.');
+    throw new Error('Could not decrypt this .fambak archive. For new portable backups, configure the same FAMBAK_SHARED_SECRET on both servers. An older archive may require its original key in FAMBAK_RESTORE_SECRET.');
   }
 
   // 2. Check for standard gzip (magic bytes 0x1f, 0x8b) for seamless backward compatibility
@@ -812,9 +816,9 @@ export class TenantBackupService {
     }
 
     // 2. Direct Outlet Isolated Storage Check (storage/outlets/<outletCode>/backups)
-    // Console downloads have no selected outlet. Read it from the generated .posbak name for enterprise admins only.
+    // Enterprise console downloads may have no outlet in the session.
     const exportOutletCode = isSuperAdmin
-      ? /^tenant_backup_([a-z0-9_-]+)_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.posbak$/i.exec(sanitized)?.[1]
+      ? /^(?:tenant_backup|outlet_backup)_([a-z0-9_-]+)_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.(?:posbak|fambak)$/i.exec(sanitized)?.[1]
       : undefined;
     for (const code of new Set([outletCode, exportOutletCode])) {
       if (!code || code === 'ALL') continue;

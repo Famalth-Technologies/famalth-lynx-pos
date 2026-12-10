@@ -61,7 +61,7 @@ router.get('/storage-stats', authMiddleware, outletMiddleware, BackupManagementC
 // 1b. Enterprise console complete & outlet-wise storage analytics
 router.get('/enterprise-storage', authMiddleware, BackupManagementController.getEnterpriseStorageStats);
 
-// 2. Take tenant-isolated backup (Downloadable .posbak)
+// 2. Compatibility endpoint for creating a single-outlet .fambak.
 router.post('/tenant-backup', authMiddleware, outletMiddleware, BackupManagementController.createTenantBackup);
 
 // 3. Direct download backup file

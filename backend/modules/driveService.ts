@@ -27,12 +27,13 @@ export async function isOnline(): Promise<boolean> {
     }
 }
 
-export async function sendToGoogleScript(payload: any): Promise<any> {
+export async function sendToGoogleScript(payload: any, timeoutMs = 45_000): Promise<any> {
     try {
         const response = await fetch(WEB_APP_URL, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(timeoutMs),
         });
 
         if (!response.ok) {
@@ -55,6 +56,9 @@ export async function sendToGoogleScript(payload: any): Promise<any> {
         return data;
 
     } catch (error: any) {
+        if (error.name === 'TimeoutError' || error.name === 'AbortError') {
+            throw new Error('Google backup service timed out. Check the server’s connection to Google and retry.', { cause: error });
+        }
         console.error(`[DRIVE_SERVICE] Cloud communication failed: ${error.message}`);
         throw error;
     }
@@ -135,7 +139,7 @@ export async function uploadBackupViaScript(filePath: string, fileName: string, 
             filename: fileName,
             mimeType: "application/octet-stream",
             base64: base64Data
-        });
+        }, 5 * 60_000);
 
         log(`Upload success! File ID: ${res.fileId}`);
     } catch (error: any) {
@@ -216,7 +220,7 @@ export async function uploadFambakToDrive(filePath: string, fileName: string, ou
             filename: fileName,
             mimeType: 'application/octet-stream',
             base64: base64Data
-        });
+        }, 5 * 60_000);
         await cleanOldBackups(folderId).catch(() => {});
         log('Fambak archive ' + fileName + ' stored on Google Drive (File ID: ' + (res?.fileId || 'ok') + ')');
         return { success: true, message: 'Backup successfully stored on Google Drive!', fileId: res?.fileId };
