@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.cleanDatabaseSchema = cleanDatabaseSchema;
 exports.executeSqlFileViaNode = executeSqlFileViaNode;
 exports.executeDatabaseRestore = executeDatabaseRestore;
+exports.downloadVerifiedOutletBackup = downloadVerifiedOutletBackup;
 exports.restoreLatestOutletBackup = restoreLatestOutletBackup;
 exports.autoRestoreLatest = autoRestoreLatest;
 exports.restoreFromEncBuffer = restoreFromEncBuffer;
@@ -183,39 +184,60 @@ async function executeDatabaseRestore(sqlFilePath, db_name, db_user, db_pass, ho
     }
 }
 async function downloadFambak(folderId) {
-    if (process.env.GOOGLE_APPLICATION_CREDENTIALS && /^[\w-]+$/.test(folderId)) {
-        const { google } = require('googleapis');
-        const auth = new google.auth.GoogleAuth({ scopes: ['https://www.googleapis.com/auth/drive.readonly'] });
-        const drive = google.drive({ version: 'v3', auth });
-        const { data } = await drive.files.list({
-            q: `'${folderId}' in parents and trashed = false and name contains '.fambak'`,
-            orderBy: 'modifiedTime desc',
-            fields: 'files(id,name)',
-            supportsAllDrives: true, includeItemsFromAllDrives: true
-        });
-        const file = data.files?.find((entry) => entry.id && /\.fambak$/i.test(entry.name || ''));
-        if (!file)
-            throw new Error('No .fambak backup was found in the outlet’s Drive folder.');
-        const download = await drive.files.get({ fileId: file.id, alt: 'media', supportsAllDrives: true }, { responseType: 'arraybuffer' });
-        return { filename: file.name, base64: Buffer.from(download.data).toString('base64') };
+    if (!/^[\w-]+$/.test(folderId)) {
+        throw new Error('The verified outlet has no valid Google Drive backup folder.');
+    }
+    if (process.env.GOOGLE_APPLICATION_CREDENTIALS) {
+        try {
+            const { google } = require('googleapis');
+            const auth = new google.auth.GoogleAuth({ scopes: ['https://www.googleapis.com/auth/drive.readonly'] });
+            const drive = google.drive({ version: 'v3', auth });
+            let pageToken;
+            do {
+                const { data } = await drive.files.list({
+                    q: `'${folderId}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
+                    orderBy: 'createdTime desc',
+                    fields: 'nextPageToken,files(id,name)', pageToken,
+                    supportsAllDrives: true, includeItemsFromAllDrives: true
+                });
+                const file = data.files?.find((entry) => entry.id && /\.fambak$/i.test(entry.name || ''));
+                if (file) {
+                    const download = await drive.files.get({ fileId: file.id, alt: 'media', supportsAllDrives: true }, { responseType: 'arraybuffer' });
+                    if (download.data?.byteLength)
+                        return Buffer.from(download.data);
+                    break;
+                }
+                pageToken = data.nextPageToken;
+            } while (pageToken);
+        }
+        catch {
+            console.warn('[RESTORE] Direct Drive download failed. Trying the configured backup service.');
+        }
     }
     try {
         const result = await (0, driveService_1.sendToGoogleScript)({ action: 'download_latest_backup', folderId, format: 'fambak' });
-        if (result?.base64 && /\.fambak$/i.test(result.filename || ''))
-            return result;
+        if (typeof result?.base64 === 'string' && /\.fambak$/i.test(result.filename || '')) {
+            const bytes = Buffer.from(result.base64, 'base64');
+            if (bytes.length)
+                return bytes;
+        }
     }
     catch (_) { }
-    throw new Error('The cloud backup service did not return a .fambak archive. Download the outlet’s .fambak backup and choose Restore Backup, or configure Drive access for this Local Server.');
+    throw new Error('No .fambak archive could be downloaded from the verified outlet’s Drive folder. Check that the folder contains a .fambak and that the backup service supports .fambak downloads. You can also restore a downloaded copy from Restore Backup.');
 }
-async function restoreLatestOutletBackup(folderId, outletCode) {
-    const { base64 } = await downloadFambak(folderId);
-    const buffer = Buffer.from(base64, 'base64');
+async function downloadVerifiedOutletBackup(folderId, outletCode) {
+    const buffer = await downloadFambak(folderId);
     const { TenantBackupService } = require('../services/tenantBackup.service');
     const manifest = await TenantBackupService.inspectBackupManifest(buffer);
     if (manifest.scope !== 'OUTLET' || manifest.outlets.length !== 1 ||
         manifest.outlets[0].code.toUpperCase() !== outletCode.toUpperCase()) {
         throw new Error('The latest backup does not belong to the verified outlet.');
     }
+    return buffer;
+}
+async function restoreLatestOutletBackup(folderId, outletCode) {
+    const buffer = await downloadVerifiedOutletBackup(folderId, outletCode);
+    const { TenantBackupService } = require('../services/tenantBackup.service');
     await TenantBackupService.restoreFambakBackup(propertyDb.sequelize || propertyDb, buffer, {
         scope: 'OUTLET',
         selectedOutletCode: outletCode,

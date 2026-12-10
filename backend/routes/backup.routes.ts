@@ -84,6 +84,7 @@ router.post('/create-fambak', authMiddleware, outletMiddleware, BackupManagement
 
 // 9. Pre-inspect backup manifest
 router.post('/inspect-backup', authMiddleware, outletMiddleware, BackupManagementController.inspectBackupManifest);
+router.post('/outlet-drive-backup', authMiddleware, outletMiddleware, BackupManagementController.downloadOutletDriveBackup);
 
 // 10. Restore .fambak archive (Selective Outlet Restore or Full Enterprise)
 router.post('/restore-fambak', authMiddleware, outletMiddleware, BackupManagementController.restoreFambakBackup);

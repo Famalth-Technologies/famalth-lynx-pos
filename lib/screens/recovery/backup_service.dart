@@ -249,6 +249,18 @@ class BackupService {
     return data;
   }
 
+  static Future<Uint8List> downloadOutletDriveBackup() async {
+    final res = await ApiClient.post(
+      ApiEndpoints.outletDriveBackup,
+      {},
+      timeout: const Duration(minutes: 5),
+    );
+    if (res?['success'] != true || res?['base64'] is! String) {
+      throw Exception(res?['message'] ?? 'Could not load the outlet backup from Drive');
+    }
+    return base64Decode(res['base64'] as String);
+  }
+
   /// Pre-inspect backup manifest (.fambak, .posbak, .zip, .enc, .json)
   static Future<Map<String, dynamic>> inspectBackup({
     String? filename,

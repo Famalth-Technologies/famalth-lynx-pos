@@ -15,6 +15,10 @@ const crypto_1 = __importDefault(require("crypto"));
 const os_1 = __importDefault(require("os"));
 const promises_2 = require("stream/promises");
 const enterpriseBackup_service_1 = require("../../services/enterpriseBackup.service");
+const restore_1 = require("../../modules/restore");
+const driveService_1 = require("../../modules/driveService");
+const configManager_1 = __importDefault(require("../../utils/configManager"));
+const recoveryDirectory_1 = require("../public/recoveryDirectory");
 const { sendMail } = require('../../services/email.service');
 const jwtUtil = require('../../utils/jwt.util');
 const { isCloudEnvironment } = require('../../utils/backupTracker');
@@ -352,9 +356,12 @@ class BackupManagementController {
                     message: 'All Outlets (Enterprise DB) backups can only be created by Enterprise Super Admins or directly on the Local Server PC. Client terminals are restricted to their own outlet backup.',
                 });
             }
-            const outletId = Number(req.body?.outletId || req.outlet_id || req.user?.outlet_id || 1);
-            const outletCode = String(req.body?.outletCode || req.outlet_code || req.user?.outlet_code || `OUT_${outletId}`);
             const outletMeta = req.outlet || {};
+            const outletId = Number(outletMeta.id);
+            const outletCode = String(outletMeta.outlet_code || '').trim();
+            if (scope === 'OUTLET' && (!outletId || !outletCode || (!isMasterAdmin && outletId !== Number(req.user?.outlet_id)))) {
+                return res.status(403).json({ success: false, message: 'You can only back up your own outlet.' });
+            }
             const saveToDrive = req.body?.saveToDrive === true || req.query?.saveToDrive === 'true';
             BackupManagementController.invalidateStatsCache();
             const result = await tenantBackup_service_1.default.createFambakBackup(activeDb, {
@@ -436,6 +443,32 @@ class BackupManagementController {
             });
         }
     }
+    static async downloadOutletDriveBackup(req, res) {
+        const outletCode = String(req.outlet?.outlet_code || '').trim();
+        const role = String(req.user?.role || '').toUpperCase();
+        const isEnterprise = role === 'SUPER_ADMIN' || role === 'ENTERPRISE_ADMIN';
+        const isOwnOutletAdmin = ['ADMIN', 'OWNER'].includes(role) &&
+            Number(req.user?.outlet_id) === Number(req.outlet?.id);
+        if (!outletCode || (!isEnterprise && !isOwnOutletAdmin)) {
+            return res.status(403).json({ success: false, message: 'Outlet administrator access is required.' });
+        }
+        try {
+            const outlet = await (0, recoveryDirectory_1.findRecoveryOutlet)(req.propertyDb, outletCode);
+            if (!outlet)
+                return res.status(404).json({ success: false, message: 'The outlet is not registered for recovery.' });
+            const folderId = (0, recoveryDirectory_1.usesControlPlaneRecovery)()
+                ? (await (0, driveService_1.sendToGoogleScript)({ action: 'find_backup_folder', outletCode: outlet.client.outlet_code, rootFolderId: configManager_1.default.rootFolderId }))?.folderId
+                : outlet.folderId;
+            if (!folderId) {
+                return res.status(404).json({ success: false, message: 'No Drive backup folder was found for this outlet.' });
+            }
+            const bytes = await (0, restore_1.downloadVerifiedOutletBackup)(folderId, outletCode);
+            return res.json({ success: true, base64: bytes.toString('base64') });
+        }
+        catch (err) {
+            return res.status(400).json({ success: false, message: err.message || 'Could not load the outlet backup from Drive.' });
+        }
+    }
     /**
      * 10. Restore .fambak Backup (Selective Outlet Restore or Full Enterprise)
      * POST /api/backup/restore-fambak
@@ -462,7 +495,7 @@ class BackupManagementController {
                     message: 'Full system database restoration cannot be performed from a Client PC. Please restore on the Main Server PC.',
                 });
             }
-            const userOutletCode = String(req.outlet_code || req.user?.outlet_code || req.outlet?.outlet_code || req.outlet?.code || '');
+            const userOutletCode = String(req.outlet?.outlet_code || req.outlet?.code || '');
             if (requestedScope === 'ALL' && !isLoopback && !isCloud && !isMasterAdmin) {
                 return res.status(403).json({
                     success: false,
@@ -483,7 +516,7 @@ class BackupManagementController {
                     message: 'No backup file payload or valid filename provided for restore.',
                 });
             }
-            const userOutletId = Number(req.outlet_id || req.user?.outlet_id || 0);
+            const userOutletId = Number(req.outlet?.id || 0);
             if (!isSuperAdmin && requestedScope === 'ALL') {
                 return res.status(403).json({
                     success: false,
@@ -501,6 +534,14 @@ class BackupManagementController {
                     success: false,
                     message: 'Cross-outlet restore denied: you can only restore into your own outlet.',
                 });
+            }
+            if (!isSuperAdmin) {
+                const manifest = await tenantBackup_service_1.default.inspectBackupManifest(fileBuffer);
+                if (!userOutletId || userOutletId !== Number(req.user?.outlet_id) || !userOutletCode ||
+                    manifest.scope !== 'OUTLET' || manifest.outlets.length !== 1 ||
+                    manifest.outlets[0].code.trim().toUpperCase() !== userOutletCode.trim().toUpperCase()) {
+                    return res.status(403).json({ success: false, message: 'Select a single-outlet backup belonging to your own outlet.' });
+                }
             }
             let effectiveTargetCode = isSuperAdmin
                 ? String(targetOutletCode || userOutletCode || '').trim()
@@ -524,8 +565,8 @@ class BackupManagementController {
                 effectiveTargetCode = `OUT_${effectiveTargetId}`;
             BackupManagementController.invalidateStatsCache();
             const result = await tenantBackup_service_1.default.restoreFambakBackup(activeDb, fileBuffer, {
-                scope: scope ? (String(scope).toUpperCase() === 'ALL' ? 'ALL' : 'OUTLET') : undefined,
-                selectedOutletCode: selectedOutletCode ? String(selectedOutletCode).trim() : undefined,
+                scope: !isSuperAdmin ? 'OUTLET' : scope ? (String(scope).toUpperCase() === 'ALL' ? 'ALL' : 'OUTLET') : undefined,
+                selectedOutletCode: !isSuperAdmin ? userOutletCode : selectedOutletCode ? String(selectedOutletCode).trim() : undefined,
                 targetOutletId: effectiveTargetId,
                 targetOutletCode: effectiveTargetCode,
                 overwriteExisting: overwriteExisting === true,

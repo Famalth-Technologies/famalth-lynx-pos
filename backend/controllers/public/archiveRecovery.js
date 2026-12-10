@@ -6,9 +6,7 @@ exports.restoreAuthorizedArchive = restoreAuthorizedArchive;
 const node_crypto_1 = require("node:crypto");
 const tenantBackup_service_1 = require("../../services/tenantBackup.service");
 const emailService_1 = require("../../modules/emailService");
-const driveService_1 = require("../../modules/driveService");
-const sysConfig = require('../../utils/configManager');
-const { isCloudEnvironment } = require('../../utils/backupTracker');
+const recoveryDirectory_1 = require("./recoveryDirectory");
 const ttl = 10 * 60 * 1000;
 const pending = new Map();
 function parseArchive(body) {
@@ -26,22 +24,10 @@ function digest(bytes) {
     return (0, node_crypto_1.createHash)('sha256').update(bytes).digest('hex');
 }
 async function registeredEmail(db, code) {
-    const [rows] = await db.query('SELECT contact_email FROM outlets WHERE UPPER(outlet_code) = $1 AND is_active = true', { bind: [code] });
-    if (rows[0]?.contact_email)
-        return String(rows[0].contact_email).trim().toLowerCase();
-    if (!sysConfig.scriptUrl || !sysConfig.sheetId)
-        return '';
-    const cloud = await (0, driveService_1.sendToGoogleScript)({
-        action: 'verify_and_get_client', outletCode: code,
-        rootFolderId: sysConfig.rootFolderId, sheetId: sysConfig.sheetId
-    });
-    if (String(cloud?.client?.outlet_code || '').trim().toUpperCase() !== code)
-        return '';
-    return String(cloud.client.contact_email || '').trim().toLowerCase();
+    const result = await (0, recoveryDirectory_1.findRecoveryOutlet)(db, code);
+    return String(result?.client?.contact_email || '').trim().toLowerCase();
 }
 async function requestArchiveOtp(req, res) {
-    if (isCloudEnvironment())
-        return res.status(403).json({ success: false, message: 'Use Local Server for setup recovery.' });
     try {
         const bytes = parseArchive(req.body);
         const manifest = await tenantBackup_service_1.TenantBackupService.inspectBackupManifest(bytes);
@@ -63,7 +49,7 @@ async function requestArchiveOtp(req, res) {
         }
         const id = (0, node_crypto_1.randomBytes)(32).toString('hex');
         const otp = String((0, node_crypto_1.randomInt)(100000, 1000000));
-        pending.set(id, { outlet, otp, digest: digest(bytes), attempts: 0, sentAt: now, expires: now + ttl, verified: false });
+        pending.set(id, { outlet, email, otp, digest: digest(bytes), attempts: 0, sentAt: now, expires: now + ttl, verified: false });
         try {
             if (await (0, emailService_1.sendEmail)(email, 'Famalth Lynx backup restore code', '<p>Your backup restore code is <strong>' + otp + '</strong>. It expires in ten minutes.</p>') !== true) {
                 throw new Error('Mail delivery failed.');
@@ -95,8 +81,6 @@ function verifyArchiveOtp(req, res) {
     return res.json({ success: true });
 }
 async function restoreAuthorizedArchive(req, res) {
-    if (isCloudEnvironment())
-        return res.status(403).json({ success: false, message: 'Use Local Server for setup recovery.' });
     const challenge = String(req.body?.challenge || '');
     const record = pending.get(challenge);
     if (!record?.verified || record.expires <= Date.now()) {
@@ -108,6 +92,9 @@ async function restoreAuthorizedArchive(req, res) {
             return res.status(403).json({ success: false, message: 'The selected backup changed. Verify the email again.' });
         }
         pending.delete(challenge);
+        if (await registeredEmail(req.propertyDb, record.outlet) !== record.email) {
+            return res.status(403).json({ success: false, message: 'The registered email changed. Verify the outlet again.' });
+        }
         const result = await tenantBackup_service_1.TenantBackupService.restoreFambakBackup(req.propertyDb, bytes, {
             scope: 'OUTLET', selectedOutletCode: record.outlet,
             targetOutletCode: record.outlet, overwriteExisting: true

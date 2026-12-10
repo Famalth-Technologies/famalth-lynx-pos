@@ -767,8 +767,8 @@ class _ManageBackupsDialogState extends State<_ManageBackupsDialog> {
     super.initState();
     if (!AppConfig.isLocalServer) {
       _backupScope = 'OUTLET';
-    }
-    if (widget.initialData?['isCloudEnabled'] != null) {
+      _saveToGoogleDrive = false;
+    } else if (widget.initialData?['isCloudEnabled'] != null) {
       _saveToGoogleDrive = widget.initialData!['isCloudEnabled'] == true;
     }
     _backupsList = widget.initialData?['backupsList'] as List<dynamic>? ?? [];
@@ -1029,6 +1029,30 @@ class _ManageBackupsDialogState extends State<_ManageBackupsDialog> {
         });
       }
     }
+  }
+
+  Future<void> _restoreFromGoogleDrive() async {
+    if (_isActionInProgress) return;
+    setState(() {
+      _isActionInProgress = true;
+      _statusMessage = 'Downloading your outlet backup from Google Drive…';
+    });
+    Uint8List bytes;
+    try {
+      bytes = await BackupService.downloadOutletDriveBackup();
+    } catch (e) {
+      if (mounted) _showDialogMessage('Google Drive download failed: $e', type: 'ERROR');
+      return;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isActionInProgress = false;
+          _statusMessage = null;
+        });
+      }
+    }
+    if (!mounted) return;
+    await _inspectAndRestore(bytes: bytes, displayName: 'Latest Google Drive Outlet Backup');
   }
 
   /// Pre-inspects backup manifest and displays selective outlet restore dialog
@@ -1867,6 +1891,14 @@ class _ManageBackupsDialogState extends State<_ManageBackupsDialog> {
                             ),
                           ),
                           const SizedBox(width: 12),
+                        ] else ...[
+                          Checkbox(
+                            value: _saveToGoogleDrive,
+                            onChanged: _isActionInProgress ? null : (value) => setState(() => _saveToGoogleDrive = value ?? false),
+                            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          const Text('Save to Google Drive', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600)),
+                          const SizedBox(width: 12),
                         ],
                         InkWell(
                           onTap: () => setState(() => _emailDownloadLinkToOperator = !_emailDownloadLinkToOperator),
@@ -1998,6 +2030,11 @@ class _ManageBackupsDialogState extends State<_ManageBackupsDialog> {
                           icon: const Icon(Icons.upload_file_rounded, size: 16),
                           label: const Text('Upload & Pre-Inspect Archive (.fambak)', style: TextStyle(fontSize: 12)),
                           onPressed: _isActionInProgress ? null : _uploadAndRestoreExternalFile,
+                        ),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.cloud_download_outlined, size: 16),
+                          label: const Text('Restore from Google Drive', style: TextStyle(fontSize: 12)),
+                          onPressed: _isActionInProgress ? null : _restoreFromGoogleDrive,
                         ),
                       ],
                     ),

@@ -67,6 +67,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
   final outletCtrl = OutletController();
   final recoveryCtrl = RecoveryController();
   bool get _isLocalSetupServer => AppConfig.isLocalServer;
+  bool get _supportsSetupRestore => _isLocalSetupServer || AppConfig.isCloudServer;
 
   @override
   void initState() {
@@ -224,7 +225,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
   Future<void> _completeExistingClientFlow(
     Map<String, dynamic> verification,
   ) async {
-    if (_isLocalSetupServer) {
+    if (_isLocalSetupServer || (_supportsSetupRestore && _restoreDatabaseOnLink)) {
       final token = verification['recovery_token']?.toString().trim() ?? '';
       if (token.isEmpty) {
         throw Exception('Verify this outlet again before starting recovery.');
@@ -987,7 +988,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
             subtitle: "Look up your outlet code via registered email or mobile",
             icon: Icons.search_rounded,
           ),
-          if (_isLocalSetupServer) ...[
+          if (_supportsSetupRestore) ...[
             const SizedBox(height: 10),
             _buildHeroModeCard(
               scheme: scheme,
@@ -1206,7 +1207,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
         label: "Find ID",
         icon: Icons.search_rounded,
       ),
-      if (_isLocalSetupServer)
+      if (_supportsSetupRestore)
         const _ModeOption(
           mode: SetupMode.restoreLocal,
           label: "Restore",
@@ -1677,7 +1678,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
   Widget _buildExistingClientForm(ColorScheme scheme) {
     if (_step == FlowStep.otpVerification) {
       return _buildOtpVerificationSection(
-        (_isLocalSetupServer && _restoreDatabaseOnLink)
+        (_supportsSetupRestore && _restoreDatabaseOnLink)
             ? "Verify & Recover Full Database"
             : "Verify & Link Terminal",
         _verifyOtpAndLink,
@@ -1689,7 +1690,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_isLocalSetupServer) ...[
+        if (_supportsSetupRestore) ...[
           _buildLinkingModeSelector(scheme),
           const SizedBox(height: 12),
         ],
@@ -1725,7 +1726,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
           ),
           const SizedBox(height: 16),
           _buildActionButton(
-            (_isLocalSetupServer && _restoreDatabaseOnLink)
+            (_supportsSetupRestore && _restoreDatabaseOnLink)
                 ? "Verify & Restore System"
                 : "Verify & Link Workstation (No Restore)",
             Icons.sync_rounded,
@@ -1833,11 +1834,16 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
                 ),
               ],
             ),
-            subtitle: const Text(
-              "Downloads the latest .fambak snapshot for this outlet and restores its data.",
-              style: TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
+            subtitle: Text(
+              _isLocalSetupServer
+                  ? "Restores the latest .fambak for this outlet from Google Drive."
+                  : "Restores the latest Famalth cloud snapshot after email verification.",
+              style: const TextStyle(fontSize: 11.5, color: Color(0xFF64748B)),
             ),
-            onChanged: (val) => setState(() => _restoreDatabaseOnLink = val ?? true),
+            onChanged: (val) => setState(() {
+              _restoreDatabaseOnLink = val ?? true;
+              if (!_isLocalSetupServer && _restoreDatabaseOnLink) _forgotPinMode = true;
+            }),
           ),
         ],
       ),
@@ -2654,7 +2660,7 @@ class _OutletSetupScreenState extends State<OutletSetupScreen> {
 
   void _showLinkCompleteDialog() {
     final scheme = Theme.of(context).colorScheme;
-    final didRestore = _isLocalSetupServer && _restoreDatabaseOnLink;
+    final didRestore = _supportsSetupRestore && _restoreDatabaseOnLink;
     showDialog(
       context: context,
       barrierDismissible: false,

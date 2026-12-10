@@ -3,32 +3,28 @@ const path = require("path");
 const bcrypt = require("bcryptjs");
 const { sendToGoogleScript } = require("../../modules/driveService");
 const { restoreLatestOutletBackup } = require("../../modules/restore");
-const sysConfig = require('../../utils/configManager');
 const https = require('https');
 const { spawn } = require('child_process');
 const { randomBytes, randomInt } = require('crypto');
-const { isCloudEnvironment } = require('../../utils/backupTracker');
+const { findRecoveryOutlet, findRecoveryOutletsByContact, usesControlPlaneRecovery } = require('./recoveryDirectory');
+const { TenantBackupService } = require('../../services/tenantBackup.service');
 const rootDir = require('../../utils/runtimeDataRoot')();
-
-const effectiveConfig = (sysConfig && sysConfig.default) ? sysConfig.default : (sysConfig || {});
-const SHEET_ID = effectiveConfig.sheetId || null;
-const ROOT_FOLDER_ID = effectiveConfig.rootFolderId || null;
 
 const CLIENT_FILE = path.join(rootDir, "client.json");
 const { sendEmail } = require("../../modules/emailService");
 const { sendOutletRecoveryEmail } = require("../../modules/emailService");
 
 const OTP_STORE_FILE = path.join(rootDir, "data", "otp_store.json");
-const recoveryTickets = new Map<string, { folderId: string; clientData: any; expires: number }>();
+const recoveryTickets = new Map<string, { folderId: string | null; clientData: any; expires: number; emailVerified: boolean }>();
 
-function issueRecoveryTicket(folderId: string, clientData: any) {
+function issueRecoveryTicket(folderId: string | null, clientData: any, emailVerified = false) {
     const now = Date.now();
     for (const [id, ticket] of recoveryTickets) {
         if (ticket.expires <= now) recoveryTickets.delete(id);
     }
-    if (!folderId || !clientData?.outlet_code) throw new Error('Outlet recovery details are incomplete.');
+    if (!clientData?.outlet_code) throw new Error('Outlet recovery details are incomplete.');
     const token = randomBytes(32).toString('hex');
-    recoveryTickets.set(token, { folderId, clientData, expires: now + 10 * 60 * 1000 });
+    recoveryTickets.set(token, { folderId, clientData, expires: now + 10 * 60 * 1000, emailVerified });
     return token;
 }
 
@@ -108,12 +104,7 @@ async function verifyOutletForRecovery(req: any, res: any) {
     try {
         console.log(`[RECOVERY] Requesting cloud verification for: ${outletCode}...`);
 
-        const response = await sendToGoogleScript({
-            action: 'verify_and_get_client',
-            rootFolderId: ROOT_FOLDER_ID,
-            sheetId: SHEET_ID,
-            outletCode: outletCode
-        });
+        const response = await findRecoveryOutlet(req.propertyDb, outletCode);
 
         if (normalizeValue(response?.client?.outlet_code) !== normalizeValue(outletCode)) {
             throw new Error('Outlet not found in cloud records.');
@@ -157,7 +148,6 @@ async function verifyOutletForRecovery(req: any, res: any) {
 async function executeFullSystemRecovery(req: any, res: any) {
     if (req.setTimeout) req.setTimeout(15 * 60 * 1000);
     if (res.setTimeout) res.setTimeout(15 * 60 * 1000);
-    if (isCloudEnvironment()) return res.status(403).json({ success: false, message: 'Run workstation recovery using Local Server.' });
     const token = String(req.body?.recovery_token || '');
     const ticket = recoveryTickets.get(token);
     if (!ticket || ticket.expires <= Date.now()) {
@@ -170,8 +160,35 @@ async function executeFullSystemRecovery(req: any, res: any) {
     try {
         console.log(`[RECOVERY] Executing system setup for: ${clientData.outlet_code} (skipRestore: ${!!skipRestore})`);
 
+        if (usesControlPlaneRecovery()) {
+            if (!skipRestore && !ticket.emailVerified) {
+                return res.status(403).json({ success: false, message: 'Verify the outlet’s registered email before restoring a cloud backup.' });
+            }
+            const outlet = await findRecoveryOutlet(req.propertyDb, clientData.outlet_code);
+            if (!outlet || normalizeValue(outlet.client.contact_email) !== normalizeValue(clientData.contact_email)) {
+                return res.status(403).json({ success: false, message: 'Outlet registration changed. Verify this outlet again.' });
+            }
+            if (!skipRestore) {
+                const code = outlet.client.outlet_code;
+                const snapshots = await TenantBackupService.listCloudSnapshots(code, false, req.propertyDb);
+                const snapshot = snapshots.find(item => item.scope === 'OUTLET' && /\.fambak$/i.test(item.filename));
+                if (!snapshot) throw new Error('No cloud .fambak snapshot was found for this outlet.');
+                const bytes = await TenantBackupService.readBackupBuffer(req.propertyDb, snapshot.filename, code, false);
+                if (!bytes?.length) throw new Error('The outlet’s cloud snapshot could not be opened.');
+                const manifest = await TenantBackupService.inspectBackupManifest(bytes);
+                if (manifest.scope !== 'OUTLET' || manifest.outlets.length !== 1 ||
+                    normalizeValue(manifest.outlets[0].code) !== normalizeValue(code)) {
+                    throw new Error('The cloud snapshot does not belong to the verified outlet.');
+                }
+                await TenantBackupService.restoreFambakBackup(req.propertyDb, bytes, {
+                    scope: 'OUTLET', selectedOutletCode: code, targetOutletCode: code, overwriteExisting: false,
+                });
+            }
+            return res.json({ success: true, message: skipRestore ? 'Outlet verified.' : 'Cloud outlet backup restored.' });
+        }
+
         if (!skipRestore) {
-            // Restore first; only persist the link if database recovery succeeds.
+            if (!folderId) throw new Error('No Google Drive backup folder was found for this outlet.');
             await restoreLatestOutletBackup(folderId, clientData.outlet_code);
         }
 
@@ -252,12 +269,7 @@ async function requestRecoveryOtp(req, res) {
         let targetContact = contactStr || "";
         // Scenario A: User knows Outlet Code, forgot PIN
         if (outletCode) {
-            const response = await sendToGoogleScript({
-                action: 'verify_and_get_client',
-                rootFolderId: ROOT_FOLDER_ID,
-                sheetId: SHEET_ID,
-                outletCode: outletCode
-            });
+            const response = await findRecoveryOutlet(req.propertyDb, outletCode);
             if (normalizeValue(response?.client?.outlet_code) !== normalizeValue(outletCode)) {
                 throw new Error('Outlet not found in cloud records.');
             }
@@ -266,19 +278,16 @@ async function requestRecoveryOtp(req, res) {
         }
         // Scenario B: User forgot Outlet Code, provided Email/Phone
         else if (contactStr) {
-            const response = await sendToGoogleScript({
-                action: 'lookup_outlet_by_contact',
-                sheetId: SHEET_ID,
-                contact: contactStr
-            });
-            matchedOutlets = response.outlets;
-            targetEmail = matchedOutlets[0].contact_email;
+            const outlets = await findRecoveryOutletsByContact(req.propertyDb, contactStr);
+            targetEmail = outlets[0]?.contact_email;
+            if (!targetEmail) throw new Error('No recovery email is registered for this contact.');
+            matchedOutlets = outlets.filter(outlet => normalizeValue(outlet.contact_email) === normalizeValue(targetEmail));
             targetOutletCode = "";
         } else {
             throw new Error("Must provide either Outlet Code or Contact details.");
         }
 
-        const emailKey = targetEmail.toLowerCase();
+        const emailKey = normalizeValue(targetEmail);
 
         // ---------------------------------------------------------
         // SPAM PREVENTION: 3-Minute Cooldown Check
@@ -341,12 +350,7 @@ async function verifyAndRecoverConfig(req, res) {
 
         console.log(`[RECOVERY] Verifying OTP for Outlet: ${outletCode}...`);
 
-        const cloudResponse = await sendToGoogleScript({
-            action: 'verify_and_get_client',
-            rootFolderId: ROOT_FOLDER_ID,
-            sheetId: SHEET_ID,
-            outletCode: outletCode
-        });
+        const cloudResponse = await findRecoveryOutlet(req.propertyDb, outletCode);
 
         if (normalizeValue(cloudResponse?.client?.outlet_code) !== normalizeValue(outletCode)) {
             return res.status(404).json({ success: false, message: "Outlet not found in cloud records." });
@@ -355,7 +359,7 @@ async function verifyAndRecoverConfig(req, res) {
         const targetEmail = cloudResponse.client.contact_email;
         const folderId = cloudResponse.folderId;
 
-        if (!targetEmail || !folderId) {
+        if (!targetEmail || (!usesControlPlaneRecovery() && !folderId)) {
             return res.status(400).json({
                 success: false,
                 message: "Cloud record is incomplete (missing email or folder ID)."
@@ -364,7 +368,7 @@ async function verifyAndRecoverConfig(req, res) {
 
         const otpStore = readOtpStore();
         pruneExpiredOtps(otpStore);
-        const emailKey = targetEmail.toLowerCase();
+        const emailKey = normalizeValue(targetEmail);
 
         // 2. Verify the OTP from the persistent store
         const storedRecord = otpStore[emailKey];
@@ -396,6 +400,7 @@ async function verifyAndRecoverConfig(req, res) {
 
         delete otpStore[emailKey];
         writeOtpStore(otpStore);
+        if (usesControlPlaneRecovery()) return res.json({ success: true, message: 'Outlet verified by the control plane.' });
         console.log(`✅ [RECOVERY] OTP Verified! Downloading config.enc from Folder: ${folderId}`);
 
         let downloaded = false;
@@ -488,20 +493,10 @@ async function verifyRecoveryOtp(req, res) {
             });
         }
 
-        // ====================================================================
-        // 4. CRITICAL FIX: Fetch the Folder ID from Google Drive!
-        // ====================================================================
-        console.log(`[OTP VERIFIED] Fetching cloud folder ID for ${storedRecord.outletCode || outletCode}...`);
+        const response = await findRecoveryOutlet(req.propertyDb, storedRecord.outletCode);
 
-        const response = await sendToGoogleScript({
-            action: 'verify_and_get_client',
-            rootFolderId: ROOT_FOLDER_ID,
-            sheetId: SHEET_ID,
-            outletCode: storedRecord.outletCode || outletCode
-        });
-
-        if (normalizeValue(response?.client?.outlet_code) !== normalizeValue(storedRecord.outletCode)) {
-            throw new Error('Outlet not found in cloud records.');
+        if (!response || normalizeValue(response.client.contact_email) !== normalizeValue(storedEmailKey)) {
+            throw new Error('Outlet registration changed. Request a new verification code.');
         }
         // Strip the pin hash before sending data back to the Flutter UI
         if (response.client && response.client.recovery_pin_hash) {
@@ -514,7 +509,7 @@ async function verifyRecoveryOtp(req, res) {
             message: "Identity verified successfully.",
             folderId: response.folderId,
             clientData: response.client,
-            recovery_token: issueRecoveryTicket(response.folderId, response.client),
+            recovery_token: issueRecoveryTicket(response.folderId, response.client, true),
             data: {
                 outlet_code: storedRecord.outletCode,
                 verified_email: storedEmailKey

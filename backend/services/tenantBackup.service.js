@@ -53,7 +53,7 @@ function decryptFambakBuffer(inputBuffer) {
             }
             catch (_) { }
         }
-        throw new Error('Could not open the .fambak archive. Check that Local Server has the backup source encryption key and the file is intact.');
+        throw new Error('Could not decrypt this .fambak archive. Set FAMBAK_RESTORE_SECRET on the destination server to the source server’s BACKUP_SECRET, then restart the destination server. If the keys already match, download a fresh copy of the backup.');
     }
     // 2. Check for standard gzip (magic bytes 0x1f, 0x8b) for seamless backward compatibility
     if (inputBuffer.length >= 2 && inputBuffer[0] === 0x1f && inputBuffer[1] === 0x8b) {
@@ -1369,38 +1369,29 @@ class TenantBackupService {
             const matchedOutlet = manifest.outlets.find(o => String(o.code).toLowerCase() === selectedCode.toLowerCase()) || manifest.outlets[0];
             const sourceOutletId = matchedOutlet ? Number(matchedOutlet.id) : Number(manifest.outlets[0]?.id || 1);
             let destOutletCode = String(options.targetOutletCode || selectedCode || `OUT_${options.targetOutletId || 1}`).trim();
-            let destOutletId = Number(options.targetOutletId || 0);
-            // Resolve destination outlet dynamically from DB by code if needed
-            if (destOutletCode) {
-                try {
-                    const [foundOutlet] = await activeDb.query(`SELECT id, outlet_code FROM outlets WHERE outlet_code = :destOutletCode LIMIT 1;`, { replacements: { destOutletCode }, type: sequelize_1.QueryTypes.SELECT });
-                    if (foundOutlet && foundOutlet.id) {
-                        destOutletId = Number(foundOutlet.id);
-                        destOutletCode = foundOutlet.outlet_code;
-                    }
-                }
-                catch (_) { }
-            }
-            if (!destOutletId && options.targetOutletId) {
-                destOutletId = Number(options.targetOutletId);
-            }
-            if (!destOutletId) {
-                destOutletId = Number(sourceOutletId || 1);
-            }
+            let destOutletId;
+            const targetById = !options.targetOutletCode && Boolean(options.targetOutletId);
             await activeDb.transaction(async (t) => {
-                const [existingOutlet] = await activeDb.query(`SELECT id, outlet_code FROM outlets WHERE id = :destOutletId OR outlet_code = :destOutletCode LIMIT 1;`, { replacements: { destOutletId, destOutletCode }, type: sequelize_1.QueryTypes.SELECT, transaction: t }).catch(() => []);
-                if (!existingOutlet) {
-                    await activeDb.query(`INSERT INTO outlets (id, outlet_code, outlet_name, business_module, created_at, updated_at)
-             VALUES (:destOutletId, :destOutletCode, :name, :bizModule, NOW(), NOW())
-             ON CONFLICT (id) DO UPDATE SET outlet_code = :destOutletCode;`, {
+                const [existingOutlet] = await activeDb.query(`SELECT id, outlet_code FROM outlets WHERE ${targetById ? 'id = :targetOutletId' : 'UPPER(outlet_code) = UPPER(:destOutletCode)'} LIMIT 1 FOR UPDATE;`, { replacements: targetById ? { targetOutletId: options.targetOutletId } : { destOutletCode }, type: sequelize_1.QueryTypes.SELECT, transaction: t });
+                if (existingOutlet) {
+                    destOutletId = Number(existingOutlet.id);
+                    destOutletCode = existingOutlet.outlet_code;
+                }
+                else {
+                    if (targetById)
+                        throw new Error('The destination outlet ID does not exist.');
+                    const [createdOutlet] = await activeDb.query(`INSERT INTO outlets (outlet_code, outlet_name, business_module, created_at, updated_at)
+             VALUES (:destOutletCode, :name, :bizModule, NOW(), NOW())
+             RETURNING id;`, {
                         replacements: {
-                            destOutletId,
                             destOutletCode,
                             name: matchedOutlet?.name || `Outlet ${destOutletCode}`,
                             bizModule: matchedOutlet?.business_module || 'ALL',
                         },
+                        type: sequelize_1.QueryTypes.SELECT,
                         transaction: t,
-                    }).catch(() => { });
+                    });
+                    destOutletId = Number(createdOutlet.id);
                 }
                 if (options.overwriteExisting) {
                     // Break self/circular references before deletion so FK constraints do not abort transaction
@@ -1499,6 +1490,8 @@ class TenantBackupService {
                     if (scopedRows.length === 0)
                         continue;
                     for (const row of scopedRows) {
+                        if (tbl === 'users' && ['SUPER_ADMIN', 'ENTERPRISE_ADMIN'].includes(String(row.role || '').toUpperCase()))
+                            continue;
                         const rowCopy = { ...row };
                         if ('outlet_id' in rowCopy) {
                             rowCopy.outlet_id = destOutletId;
@@ -1513,8 +1506,11 @@ class TenantBackupService {
                                 rowCopy.level2_approver_id = null;
                         }
                         // Prevent duplicate masters when IDs differ from auto-created records
-                        const shouldUpsert = options.overwriteExisting === true || masterEntityTables.has(tbl);
-                        if (masterDedupe_1.MASTER_NATURAL_KEYS[tbl]) {
+                        const ownerColumn = validColMap?.has('outlet_id') && 'outlet_id' in rowCopy ? 'outlet_id'
+                            : validColMap?.has('outlet_code') && 'outlet_code' in rowCopy ? 'outlet_code' : undefined;
+                        const shouldUpsert = Boolean(ownerColumn) && tbl !== 'users' &&
+                            (options.overwriteExisting === true || masterEntityTables.has(tbl));
+                        if (shouldUpsert && masterDedupe_1.MASTER_NATURAL_KEYS[tbl]) {
                             const existingMasterId = await (0, masterDedupe_1.findExistingMasterByNaturalKey)(activeDb, tbl, rowCopy, validColMap, t);
                             if (existingMasterId !== null && existingMasterId !== rowCopy.id) {
                                 if (shouldUpsert && pks.includes('id')) {
@@ -1547,7 +1543,8 @@ class TenantBackupService {
                             const nonPkCols = cols.filter(c => !pks.includes(c));
                             if (nonPkCols.length > 0) {
                                 const updateClause = nonPkCols.map(c => `"${c}" = EXCLUDED."${c}"`).join(', ');
-                                sql += ` ON CONFLICT (${pks.map(c => `"${c}"`).join(', ')}) DO UPDATE SET ${updateClause};`;
+                                sql += ` ON CONFLICT (${pks.map(c => `"${c}"`).join(', ')}) DO UPDATE SET ${updateClause}
+                  WHERE "${tbl}"."${ownerColumn}" = EXCLUDED."${ownerColumn}";`;
                             }
                             else {
                                 sql += ` ON CONFLICT DO NOTHING;`;
@@ -1556,15 +1553,23 @@ class TenantBackupService {
                         else {
                             sql += ` ON CONFLICT DO NOTHING;`;
                         }
+                        let affected;
                         try {
                             await activeDb.query('SAVEPOINT sp_row', { transaction: t });
                             const qRes = await activeDb.query(sql, { bind: values, transaction: t });
                             await activeDb.query('RELEASE SAVEPOINT sp_row', { transaction: t });
-                            const affected = Number(qRes?.[1]?.rowCount ?? 1);
+                            affected = Number(qRes?.[1]?.rowCount ?? 1);
                             totalRecordsRestored += (affected > 0 ? affected : 0);
                         }
                         catch (_) {
                             await activeDb.query('ROLLBACK TO SAVEPOINT sp_row', { transaction: t }).catch(() => { });
+                            continue;
+                        }
+                        if (affected === 0 && ownerColumn && pks.length && pks.every(col => cols.includes(col))) {
+                            const [conflict] = await activeDb.query(`SELECT 1 FROM "${tbl}" WHERE ${pks.map((col, index) => `"${col}" = $${index + 1}`).join(' AND ')}
+                  AND "${ownerColumn}" IS DISTINCT FROM $${pks.length + 1} LIMIT 1;`, { bind: [...pks.map(col => rowCopy[col]), rowCopy[ownerColumn]], type: sequelize_1.QueryTypes.SELECT, transaction: t });
+                            if (conflict)
+                                throw new Error(`Restore stopped because ${tbl} contains record IDs already used by another outlet.`);
                         }
                     }
                     tablesRestored.push(tbl);

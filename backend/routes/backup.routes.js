@@ -72,6 +72,7 @@ router.post('/restore-system-backup', authMiddleware, backupManagement_controlle
 router.post('/create-fambak', authMiddleware, outletMiddleware, backupManagement_controller_1.default.createFambakBackup);
 // 9. Pre-inspect backup manifest
 router.post('/inspect-backup', authMiddleware, outletMiddleware, backupManagement_controller_1.default.inspectBackupManifest);
+router.post('/outlet-drive-backup', authMiddleware, outletMiddleware, backupManagement_controller_1.default.downloadOutletDriveBackup);
 // 10. Restore .fambak archive (Selective Outlet Restore or Full Enterprise)
 router.post('/restore-fambak', authMiddleware, outletMiddleware, backupManagement_controller_1.default.restoreFambakBackup);
 // 11. List cloud snapshots history

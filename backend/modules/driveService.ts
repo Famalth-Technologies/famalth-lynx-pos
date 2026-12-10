@@ -202,16 +202,9 @@ export async function restoreLatestBackup(folderId: string, db_name: string): Pr
 
 export async function uploadFambakToDrive(filePath: string, fileName: string, outletCode?: string): Promise<{ success: boolean; message: string; fileId?: string }> {
     try {
-        if (!(await isOnline())) {
-            return { success: false, message: 'No internet connection detected; Google Drive sync skipped.' };
-        }
         let folderId = ROOT_FOLDER_ID;
         if (outletCode && outletCode !== 'ALL' && outletCode !== 'ENTERPRISE_ALL') {
-            try {
-                folderId = await createClientFolder(outletCode);
-            } catch (_) {
-                folderId = ROOT_FOLDER_ID;
-            }
+            folderId = await createClientFolder(outletCode);
         }
         if (!folderId) {
             return { success: false, message: 'Google Drive folder ID not configured in system credentials.' };
