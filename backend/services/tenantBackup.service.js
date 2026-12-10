@@ -1047,15 +1047,10 @@ class TenantBackupService {
                     backupData[child.name] = [];
                 }
             }
-            // Scoped users & global references
-            try {
-                const usersRows = await activeDb.query(`SELECT * FROM "users" WHERE outlet_id = :targetOutletId OR outlet_code = :outletCode;`, { replacements: { targetOutletId: outletId, outletCode }, type: sequelize_1.QueryTypes.SELECT }).catch(() => []);
-                backupData['users'] = Array.isArray(usersRows) ? usersRows : (usersRows?.[0] || []);
-                totalRecords += backupData['users'].length;
-            }
-            catch (_) {
-                backupData['users'] = [];
-            }
+            // The users table stores the outlet association by ID, as sign-in does.
+            const usersRows = await activeDb.query(`SELECT * FROM "users" WHERE outlet_id = :targetOutletId;`, { replacements: { targetOutletId: outletId }, type: sequelize_1.QueryTypes.SELECT });
+            backupData['users'] = usersRows;
+            totalRecords += usersRows.length;
             const refTables = ['system_settings', 'app_branding', 'tax_groups', 'tax_group_components', 'item_groups', 'subcategories', 'brands', 'paymentMethod', 'saleSource'];
             for (const rt of refTables) {
                 try {
@@ -1342,6 +1337,7 @@ class TenantBackupService {
         // Topological dependency order: Independent Masters -> Purchases -> Sales -> Sales-Dependents -> Ledgers
         const restoreOrder = [
             // 1. Masters
+            'users',
             'tax_groups', 'tax_group_components', 'item_groups', 'subcategories', 'brands',
             'system_settings', 'app_branding', 'paymentMethod', 'saleSource', 'numbering_settings',
             'stock_locations', 'item_master', 'item_modifiers', 'item_boms',
@@ -1365,7 +1361,7 @@ class TenantBackupService {
             'hr_sales_commissions', 'hr_cashier_handovers', 'hr_payroll_runs', 'hr_payroll_details',
             // 6. Financial & Stock Ledgers
             'expenses', 'accounting_vouchers', 'voucher_lines', 'cash_ledger', 'stock_ledger',
-            'user_notes', 'users'
+            'user_notes'
         ];
         const isSelectiveOutlet = Boolean(options.selectedOutletCode) || options.scope === 'OUTLET' || manifest.scope === 'OUTLET';
         if (isSelectiveOutlet) {
@@ -1577,6 +1573,14 @@ class TenantBackupService {
                         }
                     }
                     tablesRestored.push(tbl);
+                }
+                if (options.requireActiveUser) {
+                    const [user] = await activeDb.query(`SELECT 1 FROM users WHERE outlet_id = :destOutletId AND is_active = TRUE
+               AND NULLIF(TRIM(username), '') IS NOT NULL
+               AND NULLIF(TRIM(password_hash), '') IS NOT NULL LIMIT 1;`, { replacements: { destOutletId }, type: sequelize_1.QueryTypes.SELECT, transaction: t });
+                    if (!user) {
+                        throw new Error('No active sign-in account could be restored for this outlet. Create a fresh .fambak on the source server with the updated backup service, then retry.');
+                    }
                 }
                 // Sequence reset
                 try {

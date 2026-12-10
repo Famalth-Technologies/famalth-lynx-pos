@@ -254,7 +254,8 @@ async function restoreLatestOutletBackup(folderId, outletCode) {
         scope: 'OUTLET',
         selectedOutletCode: outletCode,
         targetOutletCode: outletCode,
-        overwriteExisting: false
+        overwriteExisting: false,
+        requireActiveUser: true
     });
 }
 async function autoRestoreLatest(folderId, outletCode) {

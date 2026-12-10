@@ -253,7 +253,8 @@ export async function restoreLatestOutletBackup(folderId: string, outletCode: st
         scope: 'OUTLET',
         selectedOutletCode: outletCode,
         targetOutletCode: outletCode,
-        overwriteExisting: false
+        overwriteExisting: false,
+        requireActiveUser: true
     });
 }
 

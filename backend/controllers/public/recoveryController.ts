@@ -182,6 +182,7 @@ async function executeFullSystemRecovery(req: any, res: any) {
                 }
                 await TenantBackupService.restoreFambakBackup(req.propertyDb, bytes, {
                     scope: 'OUTLET', selectedOutletCode: code, targetOutletCode: code, overwriteExisting: false,
+                    requireActiveUser: true,
                 });
             }
             return res.json({ success: true, message: skipRestore ? 'Outlet verified.' : 'Cloud outlet backup restored.' });

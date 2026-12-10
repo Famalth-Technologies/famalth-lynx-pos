@@ -97,7 +97,7 @@ async function restoreAuthorizedArchive(req, res) {
         }
         const result = await tenantBackup_service_1.TenantBackupService.restoreFambakBackup(req.propertyDb, bytes, {
             scope: 'OUTLET', selectedOutletCode: record.outlet,
-            targetOutletCode: record.outlet, overwriteExisting: true
+            targetOutletCode: record.outlet, overwriteExisting: true, requireActiveUser: true
         });
         return res.json({ success: true, outlet_code: result.restoredOutletCode || record.outlet, details: result });
     }
