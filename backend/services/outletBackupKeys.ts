@@ -14,8 +14,11 @@ export function canonicalBackupOutlet(value: unknown): string {
 
 export function deriveOutletBackupKey(outlet: string): Buffer {
     const secret = process.env.FAMBAK_SHARED_SECRET;
-    if (!secret || Buffer.byteLength(secret) < 32) {
-        throw new Error('The backup recovery service requires a strong FAMBAK_SHARED_SECRET on the cloud server.');
+    if (!secret?.trim()) {
+        throw new Error('FAMBAK_SHARED_SECRET is missing or blank in the running cloud backend.');
+    }
+    if (Buffer.byteLength(secret, 'utf8') < 32) {
+        throw new Error('FAMBAK_SHARED_SECRET in the running cloud backend must be at least 32 bytes.');
     }
     return crypto.createHmac('sha256', secret).update('famalth/outlet-backup/v4\0' + canonicalBackupOutlet(outlet)).digest();
 }

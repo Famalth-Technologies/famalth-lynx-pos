@@ -101,9 +101,20 @@ Deploy the web application and backend seamlessly on [Render.com](https://render
 | **Google Sync**| `ROOT_FOLDER_ID` | `1A2B3C4D5E6F7G8H` | Google Drive Root Folder ID for automated backups |
 | | `SCRIPT_URL` | `https://script.google.com/macros/s/exec` | Google Apps Script Sync Endpoint URL |
 | | `SHEET_ID` | `1XYZ2ABC3DEF4GHI` | Google Sheets Sync Database Spreadsheet ID |
-| **Server & Cloud**| `PORT` | `3000` | HTTP port for the Express API backend |
+| **Server & Cloud** | `PORT` | `3000` | HTTP port for the Express API backend |
 | | `NODE_ENV` | `production` | Environment mode (`development` or `production`) |
 | | `IS_CLOUD` | `true` | Explicitly declares cloud deployment environment |
+| **Portable Backups (`.fambak`)** | `FAMBAK_SHARED_SECRET` | `your-cloud-fambak-secret` | Cloud backend only. Required for new portable outlet backups. Keep the existing value to preserve access to backups created with it. |
+| | `FAMBAK_RECOVERY_CLOUD_URL` | `https://lynx.famalth.com` | Local Server. Optional. Set only if your key service uses a different HTTPS address from `https://lynx.famalth.com`. |
+| | `FAMBAK_RESTORE_SECRET` | `legacy-archive-secret` | Server restoring an older archive. Optional. Set to the original key only if the legacy `.fambak` requires it. |
+
+#### `.fambak` Cloud Backup & Recovery Key Placement
+
+| Variable | Where to set it | When needed |
+| :--- | :--- | :--- |
+| `FAMBAK_SHARED_SECRET` | Cloud backend only | Required for new portable outlet backups. Keep the existing value to preserve access to backups created with it. |
+| `FAMBAK_RECOVERY_CLOUD_URL` | Local Server | Optional. Set only if your key service uses a different HTTPS address from `https://lynx.famalth.com`. |
+| `FAMBAK_RESTORE_SECRET` | Server restoring an older archive | Optional. Set to the original key only if the legacy `.fambak` requires it. |
 
 > [!NOTE]
 > **Global Multi-Tenant Design**: Business-level settings (AI API keys, WhatsApp country rates, currency formats, multi-tax matrices, and local timezones) are configured dynamically inside the application and stored per outlet in the database, requiring no manual environment variable maintenance.
