@@ -41,6 +41,7 @@ router.get('/mcp/chatgpt-openapi.json', mcpController.getChatGptSpec);
 router.get('/mcp/gemini-tools.json', mcpController.getGeminiSpec);
 // Standard MCP Protocol Transports
 router.post('/mcp', mcpController.handleJsonRpc); // JSON-RPC 2.0 over HTTP
+router.get('/mcp', mcpController.handleStreamableGet); // No server-initiated stream on the stateless endpoint
 router.get('/mcp/sse', mcpController.handleSse); // Remote MCP Server-Sent Events stream
 router.post('/mcp/messages', mcpController.handleMessages); // MCP SSE Messages endpoint
 // Fallback & Alias for user endpoints like /mcp/chat

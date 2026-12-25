@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import jwt from 'jsonwebtoken';
+import { sign as signJwt, verify as verifyJwt } from '../utils/jwt.util';
 import http from 'http';
 import https from 'https';
 import { URL } from 'url';
@@ -427,9 +427,10 @@ export async function createAuthorizationCode(
     }
 
     const code = `lynx_auth_${crypto.randomBytes(24).toString('hex')}`;
-    const effectiveScopes = (params.scopes && params.scopes.length > 0)
-        ? params.scopes
-        : keyRecord.scopes;
+    const effectiveScopes = params.scopes?.length ? params.scopes : keyRecord.scopes;
+    if (effectiveScopes.some(scope => !keyRecord.scopes.includes(scope))) {
+        throw new Error('The OAuth client is not authorized for the requested scopes.');
+    }
 
     authCodes.set(code, {
         code,
@@ -475,6 +476,9 @@ export async function exchangeAuthCode(
     if (params.clientId && entry.clientId !== params.clientId) {
         throw new Error('Authorization code was not issued to this client_id.');
     }
+    if (entry.redirectUri && entry.redirectUri !== params.redirectUri) {
+        throw new Error('The redirect URI must match the authorization request.');
+    }
 
     // Validate client secret against database
     const allKeys = await getApiKeys(propertyDb, 0);
@@ -517,29 +521,26 @@ export async function exchangeAuthCode(
         ).catch(() => {});
     }
 
-    const jwtSecret = process.env.JWT_SECRET || 'lynx_enterprise_dev_secret_2026';
     const expiresInSeconds = 86400; // 24 Hours
 
-    const token = jwt.sign(
+    const token = signJwt(
         {
             sub: keyRecord.clientId,
             outlet_id: keyRecord.outletId,
             scopes: entry.scopes || keyRecord.scopes,
             key_name: keyRecord.keyName,
-            type: 'authorization_code'
+            type: 'oauth_access'
         },
-        jwtSecret,
         { expiresIn: expiresInSeconds }
     );
 
-    const refreshToken = jwt.sign(
+    const refreshToken = signJwt(
         {
             sub: keyRecord.clientId,
             client_secret_hash: crypto.createHash('sha256').update(keyRecord.clientSecret).digest('hex'),
             outlet_id: keyRecord.outletId,
             type: 'refresh_token'
         },
-        jwtSecret,
         { expiresIn: '30d' }
     );
 
@@ -596,10 +597,9 @@ export async function issueOAuthToken(propertyDb: any, clientId: string, clientS
         ).catch(() => {});
     }
 
-    const jwtSecret = process.env.JWT_SECRET || 'lynx_enterprise_dev_secret_2026';
     const expiresInSeconds = 86400; // 24 Hours
 
-    const token = jwt.sign(
+    const token = signJwt(
         {
             sub: keyRecord.clientId,
             outlet_id: keyRecord.outletId,
@@ -607,19 +607,17 @@ export async function issueOAuthToken(propertyDb: any, clientId: string, clientS
             key_name: keyRecord.keyName,
             type: 'client_credentials'
         },
-        jwtSecret,
         { expiresIn: expiresInSeconds }
     );
 
     // Long-lived Refresh Token (30 Days) - identical to Google/Gmail OAuth
-    const refreshToken = jwt.sign(
+    const refreshToken = signJwt(
         {
             sub: keyRecord.clientId,
             client_secret_hash: crypto.createHash('sha256').update(keyRecord.clientSecret).digest('hex'),
             outlet_id: keyRecord.outletId,
             type: 'refresh_token'
         },
-        jwtSecret,
         { expiresIn: '30d' }
     );
 
@@ -641,10 +639,9 @@ export async function refreshOAuthToken(propertyDb: any, refreshToken: string) {
         throw new Error('refresh_token is required.');
     }
 
-    const jwtSecret = process.env.JWT_SECRET || 'lynx_enterprise_dev_secret_2026';
     let decoded: any;
     try {
-        decoded = jwt.verify(refreshToken, jwtSecret);
+        decoded = verifyJwt(refreshToken);
     } catch (err: any) {
         throw new Error('Invalid or expired refresh token: ' + err.message);
     }
@@ -667,7 +664,7 @@ export async function refreshOAuthToken(propertyDb: any, refreshToken: string) {
 
     // Issue brand new 24h access token and new rolling refresh token
     const expiresInSeconds = 86400;
-    const newAccessToken = jwt.sign(
+    const newAccessToken = signJwt(
         {
             sub: keyRecord.clientId,
             outlet_id: keyRecord.outletId,
@@ -675,18 +672,16 @@ export async function refreshOAuthToken(propertyDb: any, refreshToken: string) {
             key_name: keyRecord.keyName,
             type: 'client_credentials'
         },
-        jwtSecret,
         { expiresIn: expiresInSeconds }
     );
 
-    const newRefreshToken = jwt.sign(
+    const newRefreshToken = signJwt(
         {
             sub: keyRecord.clientId,
             client_secret_hash: secretHash,
             outlet_id: keyRecord.outletId,
             type: 'refresh_token'
         },
-        jwtSecret,
         { expiresIn: '30d' }
     );
 

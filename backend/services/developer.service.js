@@ -17,7 +17,7 @@ exports.deleteApiKey = deleteApiKey;
 exports.issueOAuthToken = issueOAuthToken;
 exports.refreshOAuthToken = refreshOAuthToken;
 const crypto_1 = __importDefault(require("crypto"));
-const jsonwebtoken_1 = __importDefault(require("jsonwebtoken"));
+const jwt_util_1 = require("../utils/jwt.util");
 const http_1 = __importDefault(require("http"));
 const https_1 = __importDefault(require("https"));
 const url_1 = require("url");
@@ -355,9 +355,10 @@ async function createAuthorizationCode(propertyDb, params) {
         throw new Error(`Client credentials for '${params.clientId}' have been revoked or disabled.`);
     }
     const code = `lynx_auth_${crypto_1.default.randomBytes(24).toString('hex')}`;
-    const effectiveScopes = (params.scopes && params.scopes.length > 0)
-        ? params.scopes
-        : keyRecord.scopes;
+    const effectiveScopes = params.scopes?.length ? params.scopes : keyRecord.scopes;
+    if (effectiveScopes.some(scope => !keyRecord.scopes.includes(scope))) {
+        throw new Error('The OAuth client is not authorized for the requested scopes.');
+    }
     authCodes.set(code, {
         code,
         clientId: params.clientId,
@@ -387,6 +388,9 @@ async function exchangeAuthCode(propertyDb, params) {
     }
     if (params.clientId && entry.clientId !== params.clientId) {
         throw new Error('Authorization code was not issued to this client_id.');
+    }
+    if (entry.redirectUri && entry.redirectUri !== params.redirectUri) {
+        throw new Error('The redirect URI must match the authorization request.');
     }
     // Validate client secret against database
     const allKeys = await getApiKeys(propertyDb, 0);
@@ -420,21 +424,20 @@ async function exchangeAuthCode(propertyDb, params) {
     if (propertyDb) {
         propertyDb.query(`UPDATE developer_api_keys SET last_used_at = CURRENT_TIMESTAMP WHERE id = $1`, { bind: [keyRecord.id] }).catch(() => { });
     }
-    const jwtSecret = process.env.JWT_SECRET || 'lynx_enterprise_dev_secret_2026';
     const expiresInSeconds = 86400; // 24 Hours
-    const token = jsonwebtoken_1.default.sign({
+    const token = (0, jwt_util_1.sign)({
         sub: keyRecord.clientId,
         outlet_id: keyRecord.outletId,
         scopes: entry.scopes || keyRecord.scopes,
         key_name: keyRecord.keyName,
-        type: 'authorization_code'
-    }, jwtSecret, { expiresIn: expiresInSeconds });
-    const refreshToken = jsonwebtoken_1.default.sign({
+        type: 'oauth_access'
+    }, { expiresIn: expiresInSeconds });
+    const refreshToken = (0, jwt_util_1.sign)({
         sub: keyRecord.clientId,
         client_secret_hash: crypto_1.default.createHash('sha256').update(keyRecord.clientSecret).digest('hex'),
         outlet_id: keyRecord.outletId,
         type: 'refresh_token'
-    }, jwtSecret, { expiresIn: '30d' });
+    }, { expiresIn: '30d' });
     return {
         access_token: token,
         refresh_token: refreshToken,
@@ -479,22 +482,21 @@ async function issueOAuthToken(propertyDb, clientId, clientSecret) {
     if (propertyDb) {
         propertyDb.query(`UPDATE developer_api_keys SET last_used_at = CURRENT_TIMESTAMP WHERE id = $1`, { bind: [keyRecord.id] }).catch(() => { });
     }
-    const jwtSecret = process.env.JWT_SECRET || 'lynx_enterprise_dev_secret_2026';
     const expiresInSeconds = 86400; // 24 Hours
-    const token = jsonwebtoken_1.default.sign({
+    const token = (0, jwt_util_1.sign)({
         sub: keyRecord.clientId,
         outlet_id: keyRecord.outletId,
         scopes: keyRecord.scopes,
         key_name: keyRecord.keyName,
         type: 'client_credentials'
-    }, jwtSecret, { expiresIn: expiresInSeconds });
+    }, { expiresIn: expiresInSeconds });
     // Long-lived Refresh Token (30 Days) - identical to Google/Gmail OAuth
-    const refreshToken = jsonwebtoken_1.default.sign({
+    const refreshToken = (0, jwt_util_1.sign)({
         sub: keyRecord.clientId,
         client_secret_hash: crypto_1.default.createHash('sha256').update(keyRecord.clientSecret).digest('hex'),
         outlet_id: keyRecord.outletId,
         type: 'refresh_token'
-    }, jwtSecret, { expiresIn: '30d' });
+    }, { expiresIn: '30d' });
     return {
         access_token: token,
         refresh_token: refreshToken,
@@ -511,10 +513,9 @@ async function refreshOAuthToken(propertyDb, refreshToken) {
     if (!refreshToken) {
         throw new Error('refresh_token is required.');
     }
-    const jwtSecret = process.env.JWT_SECRET || 'lynx_enterprise_dev_secret_2026';
     let decoded;
     try {
-        decoded = jsonwebtoken_1.default.verify(refreshToken, jwtSecret);
+        decoded = (0, jwt_util_1.verify)(refreshToken);
     }
     catch (err) {
         throw new Error('Invalid or expired refresh token: ' + err.message);
@@ -533,19 +534,19 @@ async function refreshOAuthToken(propertyDb, refreshToken) {
     }
     // Issue brand new 24h access token and new rolling refresh token
     const expiresInSeconds = 86400;
-    const newAccessToken = jsonwebtoken_1.default.sign({
+    const newAccessToken = (0, jwt_util_1.sign)({
         sub: keyRecord.clientId,
         outlet_id: keyRecord.outletId,
         scopes: keyRecord.scopes,
         key_name: keyRecord.keyName,
         type: 'client_credentials'
-    }, jwtSecret, { expiresIn: expiresInSeconds });
-    const newRefreshToken = jsonwebtoken_1.default.sign({
+    }, { expiresIn: expiresInSeconds });
+    const newRefreshToken = (0, jwt_util_1.sign)({
         sub: keyRecord.clientId,
         client_secret_hash: secretHash,
         outlet_id: keyRecord.outletId,
         type: 'refresh_token'
-    }, jwtSecret, { expiresIn: '30d' });
+    }, { expiresIn: '30d' });
     return {
         access_token: newAccessToken,
         refresh_token: newRefreshToken,

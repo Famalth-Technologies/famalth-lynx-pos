@@ -787,6 +787,12 @@ app.use('/api/v1/developer', require('./routes/developer.routes'));
 // RFC 8414 OAuth 2.0 Authorization Server Discovery (ChatGPT & Remote MCP)
 const developerController = require('./controllers/developer.controller');
 app.get(['/.well-known/oauth-authorization-server', '/.well-known/openid-configuration'], developerController.getOAuthMetadata);
+app.get([
+    '/.well-known/oauth-protected-resource',
+    '/.well-known/oauth-protected-resource/api/v1/developer/mcp',
+    '/.well-known/oauth-protected-resource/api/v1/developer/mcp/sse',
+    '/.well-known/oauth-protected-resource/api/v1/developer/mcp/chat',
+], require('./controllers/mcp.controller').getMcpResourceMetadata);
 app.use('/api/v1/plugins', require('./routes/plugin.routes'));
 app.use('/api/v1/open', require('./routes/open_api.routes'));
 app.use('/api/notes', require('./routes/userNote.routes'));

@@ -1650,7 +1650,9 @@ export async function handleJsonRpc(db: any, outletContext: any, request: any) {
                 jsonrpc: '2.0',
                 id,
                 result: {
-                    protocolVersion: '2024-11-05',
+                    protocolVersion: ['2024-11-05', '2025-03-26', '2025-06-18'].includes(params?.protocolVersion)
+                        ? params.protocolVersion
+                        : '2025-06-18',
                     capabilities: {
                         tools: { listChanged: true },
                         resources: { subscribe: false, listChanged: true },

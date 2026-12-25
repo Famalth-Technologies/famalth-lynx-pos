@@ -1444,8 +1444,6 @@ class _DeveloperEcosystemScreenState extends State<DeveloperEcosystemScreen> wit
     final baseUrl = ApiClient.baseUrl;
     final mcpEndpoint = '$baseUrl/api/v1/developer/mcp';
     final sseEndpoint = '$baseUrl/api/v1/developer/mcp/sse';
-    final chatGptSchemaUrl = '$baseUrl/api/v1/developer/mcp/chatgpt-openapi.json';
-    final geminiSpecUrl = '$baseUrl/api/v1/developer/mcp/gemini-tools.json';
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(20),
@@ -1646,14 +1644,14 @@ class _DeveloperEcosystemScreenState extends State<DeveloperEcosystemScreen> wit
               final isWide = constraints.maxWidth > 900;
               final cards = [
                 _buildPlatformCard(
-                  title: "OpenAI ChatGPT (Custom GPT)",
+                  title: "OpenAI ChatGPT",
                   icon: Icons.chat_rounded,
                   accentColor: const Color(0xFF10A37F),
-                  badgeText: "CUSTOM GPT ACTION",
-                  description: "Import OpenAPI 3.0 schema directly in ChatGPT Custom GPT Builder. Allows ChatGPT to answer revenue queries and draft/issue POS bills.",
-                  primaryActionText: "Copy Schema URL",
-                  onPrimaryAction: () => _copyToClipboard(chatGptSchemaUrl, "ChatGPT Action Schema URL"),
-                  secondaryActionText: "Setup Guide & JSON",
+                  badgeText: "OAUTH MCP",
+                  description: "Add a custom MCP server in ChatGPT and authenticate with your Lynx OAuth client. Refresh its tools after reconnecting.",
+                  primaryActionText: "Copy MCP URL",
+                  onPrimaryAction: () => _copyToClipboard(mcpEndpoint, "MCP Endpoint URL"),
+                  secondaryActionText: "Custom GPT Actions",
                   onSecondaryAction: _showChatGptSchemaDialog,
                   isDark: isDark,
                   cardBg: cardBg,
@@ -1662,14 +1660,14 @@ class _DeveloperEcosystemScreenState extends State<DeveloperEcosystemScreen> wit
                   subtitleColor: subtitleColor,
                 ),
                 _buildPlatformCard(
-                  title: "Google Gemini (1.5 / 2.0)",
+                  title: "Google Gemini",
                   icon: Icons.auto_awesome_rounded,
                   accentColor: const Color(0xFF2563EB),
-                  badgeText: "FUNCTION CALLING",
-                  description: "Provide Gemini models with tool declarations for autonomous function calling via Python, Node.js, or Google AI Studio.",
-                  primaryActionText: "Copy Tools JSON",
-                  onPrimaryAction: () => _copyToClipboard(geminiSpecUrl, "Gemini Tools Spec URL"),
-                  secondaryActionText: "View Code Snippets",
+                  badgeText: "STREAMABLE HTTP",
+                  description: "Use this endpoint in a Gemini remote MCP integration and set an authorized Lynx credential in its request headers.",
+                  primaryActionText: "Copy MCP URL",
+                  onPrimaryAction: () => _copyToClipboard(mcpEndpoint, "MCP Endpoint URL"),
+                  secondaryActionText: "Function Calling Guide",
                   onSecondaryAction: _showGeminiToolsDialog,
                   isDark: isDark,
                   cardBg: cardBg,
@@ -1678,17 +1676,14 @@ class _DeveloperEcosystemScreenState extends State<DeveloperEcosystemScreen> wit
                   subtitleColor: subtitleColor,
                 ),
                 _buildPlatformCard(
-                  title: "Claude Desktop & Cursor",
+                  title: "Claude & Cursor",
                   icon: Icons.terminal_rounded,
                   accentColor: const Color(0xFFD97706),
-                  badgeText: "NATIVE MCP STDIO",
-                  description: "Connect Claude Desktop or Cursor IDE using the built-in MCP server. Just add the configuration block to your config file.",
-                  primaryActionText: "Copy Config JSON",
-                  onPrimaryAction: () {
-                    final cfg = '{\n  "mcpServers": {\n    "famalth-lynx": {\n      "command": "node",\n      "args": ["backend/mcp/server.js"],\n      "env": {\n        "LYNX_API_URL": "$baseUrl",\n        "LYNX_API_KEY": "${_apiKeys.isNotEmpty ? _apiKeys.first['apiKey'] : 'YOUR_API_KEY'}"\n      }\n    }\n  }\n}';
-                    _copyToClipboard(cfg, "Claude Desktop / Cursor Config");
-                  },
-                  secondaryActionText: "View Instructions",
+                  badgeText: "REMOTE MCP",
+                  description: "Add this URL as a custom remote connector in Claude and sign in with your Lynx OAuth client.",
+                  primaryActionText: "Copy MCP URL",
+                  onPrimaryAction: () => _copyToClipboard(mcpEndpoint, "MCP Endpoint URL"),
+                  secondaryActionText: "Local Client Setup",
                   onSecondaryAction: _showClaudeConfigDialog,
                   isDark: isDark,
                   cardBg: cardBg,

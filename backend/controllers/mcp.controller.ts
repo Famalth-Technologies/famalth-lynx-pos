@@ -8,6 +8,10 @@ import { randomUUID } from 'crypto';
 const mcpService = require('../services/mcp.service');
 const defaultDb = require('../db/models');
 
+const MCP_PATH = '/api/v1/developer/mcp';
+const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
+class McpAuthenticationError extends Error {}
+
 function getDb(req: any) {
     return req.propertyDb || defaultDb;
 }
@@ -37,31 +41,47 @@ export async function resolveMcpOutletContext(db: any, req: any): Promise<McpOut
             'SELECT outlet_id, key_name FROM developer_api_keys WHERE api_key = $1 AND is_active = TRUE',
             { bind: [String(apiKey).trim()] },
         );
-        if (!key) throw new Error('Valid MCP credentials are required.');
+        if (!key) throw new McpAuthenticationError('Valid MCP credentials are required.');
         outletId = Number(key.outlet_id);
         keyName = key.key_name;
         authMethod = 'API_KEY';
     } else {
         const authorization = req.headers?.authorization;
-        if (typeof authorization !== 'string' || !authorization.startsWith('Bearer ')) {
-            throw new Error('Valid MCP credentials are required.');
+        const token = typeof authorization === 'string' ? /^Bearer\s+(\S+)$/i.exec(authorization)?.[1] : undefined;
+        if (!token) throw new McpAuthenticationError('Valid MCP credentials are required.');
+        let decoded: any;
+        try {
+            decoded = require('../utils/jwt.util').verify(token);
+        } catch {
+            throw new McpAuthenticationError('Valid MCP credentials are required.');
         }
-        const decoded = require('../utils/jwt.util').verify(authorization.slice(7).trim());
-        if (decoded.type === 'authorization_code' || decoded.is_control_plane ||
+        if (!decoded || typeof decoded !== 'object' || decoded.type === 'refresh_token' || decoded.is_control_plane ||
             decoded.customer_id || decoded.driver_id || decoded.supplier_id || decoded.rider_id) {
-            throw new Error('Valid MCP credentials are required.');
+            throw new McpAuthenticationError('Valid MCP credentials are required.');
         }
         outletId = Number(decoded.outlet_id || decoded.outletId);
+        // Earlier releases tagged signed access tokens with the OAuth grant name.
+        if (['oauth_access', 'authorization_code', 'client_credentials'].includes(decoded.type)) {
+            if (typeof decoded.sub !== 'string' || !Array.isArray(decoded.scopes) || !Number.isSafeInteger(outletId) || outletId <= 0) {
+                throw new McpAuthenticationError('Valid MCP credentials are required.');
+            }
+            const [[client]] = await rawDb.query(
+                'SELECT key_name FROM developer_api_keys WHERE client_id = $1 AND outlet_id = $2 AND is_active = TRUE',
+                { bind: [decoded.sub, outletId] },
+            );
+            if (!client) throw new McpAuthenticationError('Valid MCP credentials are required.');
+            keyName = client.key_name;
+        }
         authMethod = 'BEARER_TOKEN';
     }
     if (!Number.isSafeInteger(outletId) || outletId <= 0) {
-        throw new Error('MCP credentials must be assigned to an outlet.');
+        throw new McpAuthenticationError('MCP credentials must be assigned to an outlet.');
     }
     const [[outlet]] = await rawDb.query(
         'SELECT id, outlet_code, outlet_name, is_master, outlet_role FROM outlets WHERE id = $1 AND is_active = TRUE',
         { bind: [outletId] },
     );
-    if (!outlet) throw new Error('The MCP outlet is unavailable.');
+    if (!outlet) throw new McpAuthenticationError('The MCP outlet is unavailable.');
     return {
         primaryOutletId: outletId,
         primaryOutletName: outlet.outlet_name,
@@ -72,6 +92,38 @@ export async function resolveMcpOutletContext(db: any, req: any): Promise<McpOut
         keyName,
     };
 }
+
+function resourcePath(req: any) {
+    const path = `${req.baseUrl || ''}${req.path || ''}`;
+    if (path.endsWith('/sse')) return `${MCP_PATH}/sse`;
+    if (path.endsWith('/chat')) return `${MCP_PATH}/chat`;
+    return MCP_PATH;
+}
+
+export const getMcpResourceMetadata = (req: any, res: any) => {
+    const origin = getBaseUrl(req);
+    return res.json({
+        resource: `${origin}${resourcePath(req)}`,
+        authorization_servers: [origin],
+        bearer_methods_supported: ['header'],
+    });
+};
+
+function mcpUnauthorized(req: any, res: any) {
+    const resource = req.path?.endsWith('/messages') ? `${MCP_PATH}/sse` : resourcePath(req);
+    res.set('WWW-Authenticate', `Bearer resource_metadata="${getBaseUrl(req)}${RESOURCE_METADATA_PATH}${resource}"`);
+    return res.status(401).json({ success: false, message: 'Valid MCP credentials are required.' });
+}
+
+export const handleStreamableGet = async (req: any, res: any) => {
+    try {
+        await resolveMcpOutletContext(getDb(req), req);
+        return res.set('Allow', 'POST').status(405).end();
+    } catch (error) {
+        if (error instanceof McpAuthenticationError) return mcpUnauthorized(req, res);
+        return res.status(500).json({ success: false, message: 'Could not open the MCP endpoint.' });
+    }
+};
 
 function getBaseUrl(req: any) {
     const proto = req.headers['x-forwarded-proto'] || req.protocol || 'http';
@@ -89,10 +141,11 @@ export const handleJsonRpc = async (req: any, res: any) => {
         const outletContext = await resolveMcpOutletContext(db, req);
         const response = await mcpService.handleJsonRpc(db, outletContext, req.body);
         if (response === null || response === undefined) {
-            return res.status(204).send();
+            return res.status(202).end();
         }
         return res.json(response);
     } catch (err: any) {
+        if (err instanceof McpAuthenticationError) return mcpUnauthorized(req, res);
         console.error('[MCP JSON-RPC ERROR]:', err.message);
         return res.status(500).json({
             jsonrpc: '2.0',
@@ -115,8 +168,9 @@ export const handleSse = async (req: any, res: any) => {
     let outletId: number;
     try {
         outletId = (await resolveMcpOutletContext(getDb(req), req)).primaryOutletId;
-    } catch {
-        return res.status(401).json({ success: false, message: 'Valid MCP credentials are required.' });
+    } catch (err: any) {
+        if (err instanceof McpAuthenticationError) return mcpUnauthorized(req, res);
+        return res.status(500).json({ success: false, message: 'Could not open the MCP endpoint.' });
     }
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -156,6 +210,7 @@ export const handleMessages = async (req: any, res: any) => {
         }
         return res.status(202).json({ success: true, delivered: Boolean(clientRes) });
     } catch (err: any) {
+        if (err instanceof McpAuthenticationError) return mcpUnauthorized(req, res);
         return res.status(500).json({ success: false, error: err.message });
     }
 };
@@ -346,6 +401,8 @@ export const getMcpConfig = async (req: any, res: any) => {
 
 module.exports = {
     resolveMcpOutletContext,
+    getMcpResourceMetadata,
+    handleStreamableGet,
     handleJsonRpc,
     handleSse,
     handleMessages,

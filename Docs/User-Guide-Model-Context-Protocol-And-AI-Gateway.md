@@ -73,11 +73,11 @@ In ChatGPT’s **"Add custom MCP server"**window, enter the following settings:
 | Field | Value |
 | :--- | :--- |
 | **Connection**| `Server URL` |
-| **Server URL**| `https://famalth-lynx-pos.onrender.com/api/v1/developer/mcp/sse` *(or your custom host URL)* |
+| **Server URL**| `https://lynx.famalth.com/api/v1/developer/mcp` *(or your deployment’s HTTPS host)* |
 | **Authentication**| `OAuth` |
 
 > [!TIP]
-> After entering the Server URL and selecting OAuth, click **"Retry discovery"**! ChatGPT will automatically detect the authorization endpoints, token URL, and supported PKCE methods via RFC 8414 server metadata.
+> After entering the URL and selecting OAuth, retry discovery. The MCP gateway publishes protected-resource metadata that points to the authorization server. After reconnecting Famalth Lynx, refresh the connector’s tools and check that `analyze_sales` is available.
 
 ### 2. Client Registration (If filling manually)
 | Field | Value |
@@ -90,9 +90,9 @@ In ChatGPT’s **"Add custom MCP server"**window, enter the following settings:
 ### 3. Scopes & OAuth Endpoints
 | Field | Value |
 | :--- | :--- |
-| **Auth URL**| `https://famalth-lynx-pos.onrender.com/api/v1/developer/oauth/authorize` |
-| **Token URL**| `https://famalth-lynx-pos.onrender.com/api/v1/developer/oauth/token` |
-| **Authorization server base**| `https://famalth-lynx-pos.onrender.com` |
+| **Auth URL**| `https://lynx.famalth.com/api/v1/developer/oauth/authorize` |
+| **Token URL**| `https://lynx.famalth.com/api/v1/developer/oauth/token` |
+| **Authorization server base**| `https://lynx.famalth.com` |
 | **Registration URL**| *(Leave blank)* |
 | **Resource**| *(Leave blank)* |
 | **Server supports PKCE (S256)**| **Checked** *(Fully Supported)* |
@@ -124,6 +124,8 @@ If you prefer connecting via a standard **Custom GPT Action** (instead of MCP):
 For desktop users using **Claude Desktop**or the **Cursor AI Code Editor**:
 
 ### Claude Desktop Configuration:
+For Claude’s **custom remote connector**, add `https://lynx.famalth.com/api/v1/developer/mcp` as the URL and use the Lynx OAuth client credentials. The SSE settings below are for clients configured to use the older transport.
+
 Open your `claude_desktop_config.json`:
 - **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
 - **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
@@ -154,6 +156,8 @@ In Cursor, go to **Settings**$\rightarrow$ **Features**$\rightarrow$ **MCP Serve
 ---
 
 ## 6. Available AI Tools & What You Can Ask
+
+For Gemini’s remote MCP integration, use the Streamable HTTP URL `https://lynx.famalth.com/api/v1/developer/mcp`. Configure the connection with an authorized Lynx API key or bearer token through your Gemini integration’s request headers. Use a server name such as `famalth_lynx` in Gemini’s tools configuration.
 
 ### Analyze Store Sales (`analyze_sales`)
 - **What it does**: Computes live sales revenue, invoice counts, average order values, payment mode splits (Cash vs UPI vs Card), hourly sales distribution, and top-selling items.
