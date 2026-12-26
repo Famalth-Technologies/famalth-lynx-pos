@@ -1137,6 +1137,32 @@ test('outlet isolation with synthetic records on the full migrated PostgreSQL sc
         }
     });
 
+    await t.test('MCP daily sales include empty dates, split payments, and unsettled balances for this outlet', async () => {
+        await pg.query(`
+            INSERT INTO sales_headers
+                (outlet_id, sale_no, sale_date, status, is_latest, is_deleted, net_amount,
+                 total_discount, payment_mode, payment_reference, amount_paid, balance_due, change_amount)
+            VALUES
+                ($1, 'MCP-DAY-1', '2040-02-01 12:00', 'COMPLETED', true, false, 200, 10, 'SPLIT', $3, 150, 50, 0),
+                ($1, 'MCP-DAY-2', '2040-02-03 23:59:59.999', 'COMPLETED', true, false, 75, 5, 'BANK_TRANSFER', NULL, 75, 0, 0),
+                ($1, 'MCP-DAY-3', '2040-02-04 00:00', 'COMPLETED', true, false, 800, 0, 'CASH', NULL, 800, 0, 0),
+                ($1, 'MCP-DAY-4', '2040-02-02 08:00', 'DRAFT', true, false, 900, 0, 'CASH', NULL, 0, 900, 0),
+                ($2, 'MCP-DAY-5', '2040-02-02 09:00', 'COMPLETED', true, false, 700, 0, 'CASH', NULL, 700, 0, 0),
+                ($1, 'MCP-DAY-6', '2040-02-03 11:00', 'COMPLETED', true, false, 25, 0, 'CASH', NULL, 30, 0, 5)
+        `, [a.id, b.id, 'POSPAY:[{"method":"CASH","amount":100},{"method":"UPI","amount":50},{"method":"CREDIT","amount":50}]']);
+        const args = { timeframe: 'custom', startDate: '2040-02-01', endDate: '2040-02-03' };
+        const scope = { primaryOutletId: a.id, allowedOutletIds: [a.id] };
+        const result = await executeTool(db, scope, 'analyze_sales', { ...args, groupBy: 'day' });
+        assert.equal(result.totalRevenue, 300);
+        assert.deepEqual(result.dailyBreakdown, [
+            { date: '2040-02-01', totalRevenue: 200, totalOrders: 1, totalDiscounts: 10, cashPayments: 100, bankPayments: 50, unsettledAmount: 50 },
+            { date: '2040-02-02', totalRevenue: 0, totalOrders: 0, totalDiscounts: 0, cashPayments: 0, bankPayments: 0, unsettledAmount: 0 },
+            { date: '2040-02-03', totalRevenue: 100, totalOrders: 2, totalDiscounts: 5, cashPayments: 25, bankPayments: 75, unsettledAmount: 0 },
+        ]);
+        assert.equal((await executeTool(db, scope, 'analyze_sales', args)).dailyBreakdown, undefined);
+        await assert.rejects(executeTool(db, scope, 'analyze_sales', { ...args, startDate: '2040-02-30' }), /valid custom date range/);
+    });
+
     await t.test('MCP rejects foreign outlet selectors and foreign linked item references', async () => {
         const run = (tool, args) => executeTool(db, { primaryOutletId: a.id, allowedOutletIds: [a.id, b.id] }, tool, args);
         for (const { name } of MCP_TOOLS) {

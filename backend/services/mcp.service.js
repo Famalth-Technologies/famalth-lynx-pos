@@ -64,7 +64,7 @@ exports.MCP_TOOLS = [
                 groupBy: {
                     type: 'string',
                     enum: ['day', 'payment_mode', 'hourly', 'top_items'],
-                    description: "Optional grouping dimension for granular breakdown"
+                    description: 'Use day for dailyBreakdown with every date, including zero-sales days, and revenue, orders, discounts, cash, bank and unsettled totals.'
                 },
                 outletId: {
                     type: 'number',
@@ -372,6 +372,14 @@ function resolveDb(dbOrReq) {
  * 1. Tool Implementation: analyze_sales
  * Strictly restricted to authorized outlet cluster.
  */
+function salesPaymentBucket(value) {
+    const mode = String(value ?? '').trim().toUpperCase().replace(/[ -]+/g, '_');
+    if (mode === 'CASH')
+        return 'cashPayments';
+    if (/CARD|UPI|BANK|NEFT|RTGS|IMPS|ACH|WIRE|CHEQUE|CHECK|PAYPAL|STRIPE|WALLET|GPAY|PHONEPE|PAYTM|M_?PESA|QR|ONLINE|EFT/.test(mode)) {
+        return 'bankPayments';
+    }
+}
 async function toolAnalyzeSales(db, outletContext, args = {}) {
     const rawDb = resolveDb(db);
     const scope = normalizeOutletScope(outletContext);
@@ -391,30 +399,43 @@ async function toolAnalyzeSales(db, outletContext, args = {}) {
     }
     const outletFilter = `AND outlet_id IN (${effectiveOutletIds.join(',')})`;
     const currency = await (0, currency_1.loadCurrency)(rawDb, effectiveOutletIds.length === 1 ? effectiveOutletIds[0] : scope.primaryOutletId);
-    let dateCondition = `sale_date >= CURRENT_DATE`;
+    let startDay = 'CURRENT_DATE';
+    let endDay = 'CURRENT_DATE';
+    const replacements = {};
     let periodName = "Today";
     if (timeframe === 'yesterday') {
-        dateCondition = `sale_date >= CURRENT_DATE - INTERVAL '1 day' AND sale_date < CURRENT_DATE`;
+        startDay = endDay = 'CURRENT_DATE - 1';
         periodName = "Yesterday";
     }
     else if (timeframe === 'this_week' || timeframe === 'last_7_days') {
-        dateCondition = `sale_date >= CURRENT_DATE - INTERVAL '7 days'`;
+        startDay = 'CURRENT_DATE - 7';
         periodName = "Past 7 Days";
     }
     else if (timeframe === 'this_month') {
-        dateCondition = `sale_date >= DATE_TRUNC('month', CURRENT_DATE)`;
+        startDay = "DATE_TRUNC('month', CURRENT_DATE)::date";
         periodName = "This Month";
     }
     else if (timeframe === 'last_month') {
-        dateCondition = `sale_date >= DATE_TRUNC('month', CURRENT_DATE - INTERVAL '1 month') AND sale_date < DATE_TRUNC('month', CURRENT_DATE)`;
+        startDay = "DATE_TRUNC('month', CURRENT_DATE - INTERVAL '1 month')::date";
+        endDay = "DATE_TRUNC('month', CURRENT_DATE)::date - 1";
         periodName = "Last Month";
     }
-    else if (timeframe === 'custom' && args.startDate) {
+    else if (timeframe === 'custom') {
         const start = args.startDate;
-        const end = args.endDate || args.startDate;
-        dateCondition = `sale_date >= '${start} 00:00:00' AND sale_date <= '${end} 23:59:59'`;
+        const end = args.endDate ?? start;
+        const validDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+            Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value && !value.startsWith('0000');
+        if (!validDate(start) || !validDate(end) || start > end)
+            throw new Error('Provide a valid custom date range in YYYY-MM-DD format.');
+        replacements.startDay = start;
+        replacements.endDay = end;
+        startDay = 'CAST(:startDay AS date)';
+        endDay = 'CAST(:endDay AS date)';
         periodName = `${start} to ${end}`;
     }
+    const dateCondition = `sale_date >= (${startDay}) AND sale_date < ((${endDay}) + 1)`;
+    const daily = groupBy === 'day';
+    const posted = daily ? "AND status IN ('COMPLETED', 'RETURNED') AND is_latest IS DISTINCT FROM FALSE" : '';
     // Overall summary query
     const summarySql = `
         SELECT 
@@ -425,7 +446,7 @@ async function toolAnalyzeSales(db, outletContext, args = {}) {
             COALESCE(AVG(net_amount), 0) as avg_order_value,
             COALESCE(SUM(total_qty), 0) as total_units_sold
         FROM sales_headers
-        WHERE ${dateCondition} ${outletFilter} AND (is_deleted IS NULL OR is_deleted = FALSE)
+        WHERE ${dateCondition} ${outletFilter} AND (is_deleted IS NULL OR is_deleted = FALSE) ${posted}
     `;
     // Payment modes query
     const paymentSql = `
@@ -434,7 +455,7 @@ async function toolAnalyzeSales(db, outletContext, args = {}) {
             COUNT(*) as order_count,
             COALESCE(SUM(net_amount), 0) as total_amount
         FROM sales_headers
-        WHERE ${dateCondition} ${outletFilter} AND (is_deleted IS NULL OR is_deleted = FALSE)
+        WHERE ${dateCondition} ${outletFilter} AND (is_deleted IS NULL OR is_deleted = FALSE) ${posted}
         GROUP BY payment_mode
         ORDER BY total_amount DESC
     `;
@@ -450,6 +471,7 @@ async function toolAnalyzeSales(db, outletContext, args = {}) {
         WHERE ${dateCondition.replace(/sale_date/g, 'sh.sale_date')} 
           ${outletFilter.replace(/outlet_id/g, 'sh.outlet_id')}
           AND (sh.is_deleted IS NULL OR sh.is_deleted = FALSE)
+          ${posted.replace(/\b(status|is_latest)\b/g, 'sh.$1')}
         GROUP BY si.item_name, si.item_code
         ORDER BY total_qty DESC
         LIMIT 5
@@ -459,15 +481,84 @@ async function toolAnalyzeSales(db, outletContext, args = {}) {
     let topItemsRows = [];
     if (rawDb) {
         try {
-            const sRes = await rawDb.query(summarySql);
+            const sRes = await rawDb.query(summarySql, { replacements });
             summaryRow = sRes[0]?.[0] || {};
-            const pRes = await rawDb.query(paymentSql);
+            const pRes = await rawDb.query(paymentSql, { replacements });
             paymentRows = pRes[0] || [];
-            const tRes = await rawDb.query(topItemsSql);
+            const tRes = await rawDb.query(topItemsSql, { replacements });
             topItemsRows = tRes[0] || [];
         }
         catch (dbErr) {
             console.error('[MCP ANALYZE SALES DB ERROR]:', dbErr.message);
+            if (daily)
+                throw new Error('Could not load the daily sales report.');
+        }
+    }
+    const days = new Map();
+    if (daily) {
+        if (!rawDb)
+            throw new Error('Sales data is unavailable.');
+        const [rows] = await rawDb.query(`
+            WITH bills AS (
+                SELECT id, sale_date::date AS day, net_amount, total_discount, payment_mode, payment_reference,
+                    amount_paid, balance_due, change_amount
+                FROM sales_headers
+                WHERE ${dateCondition} ${outletFilter} AND is_deleted IS DISTINCT FROM TRUE ${posted}
+            )
+            SELECT TO_CHAR(calendar.day, 'YYYY-MM-DD') AS date, bills.*
+            FROM generate_series((${startDay})::timestamp, (${endDay})::timestamp, INTERVAL '1 day') AS calendar(day)
+            LEFT JOIN bills ON bills.day = calendar.day::date
+            ORDER BY calendar.day, bills.id
+        `, { replacements });
+        for (const bill of rows) {
+            let day = days.get(bill.date);
+            if (!day) {
+                day = { date: bill.date, totalRevenue: 0, totalOrders: 0, totalDiscounts: 0,
+                    cashPayments: 0, bankPayments: 0, unsettledAmount: 0 };
+                days.set(bill.date, day);
+            }
+            if (bill.id == null)
+                continue;
+            const revenue = Number(bill.net_amount) || 0;
+            const paid = Number(bill.amount_paid) || 0;
+            const due = Math.max(0, Number(bill.balance_due ?? revenue - paid) || 0);
+            day.totalRevenue += revenue;
+            day.totalOrders++;
+            day.totalDiscounts += Number(bill.total_discount) || 0;
+            day.unsettledAmount += due;
+            let entries;
+            const reference = String(bill.payment_reference ?? '').trim();
+            if (reference.startsWith('POSPAY:')) {
+                try {
+                    entries = JSON.parse(reference.slice(7));
+                }
+                catch { /* Use the recorded single payment mode. */ }
+            }
+            const collected = { cashPayments: 0, bankPayments: 0 };
+            if (Array.isArray(entries) && entries.length) {
+                for (const entry of entries) {
+                    const bucket = salesPaymentBucket(entry?.method);
+                    const amount = Number(entry?.amount);
+                    if (bucket && Number.isFinite(amount) && amount > 0)
+                        collected[bucket] += amount;
+                }
+            }
+            else {
+                const bucket = salesPaymentBucket(bill.payment_mode);
+                if (bucket)
+                    collected[bucket] = Math.max(0, bill.amount_paid == null ? revenue - due : paid);
+            }
+            const excessTender = Math.max(0, collected.cashPayments + collected.bankPayments - Math.max(0, revenue - due));
+            const change = Math.max(0, Number(bill.change_amount) || 0);
+            day.cashPayments += collected.cashPayments - Math.min(collected.cashPayments, change, excessTender);
+            day.bankPayments += collected.bankPayments;
+        }
+        for (const day of days.values()) {
+            day.totalRevenue = Number(day.totalRevenue.toFixed(currency.decimals));
+            day.totalDiscounts = Number(day.totalDiscounts.toFixed(currency.decimals));
+            day.cashPayments = Number(day.cashPayments.toFixed(currency.decimals));
+            day.bankPayments = Number(day.bankPayments.toFixed(currency.decimals));
+            day.unsettledAmount = Number(day.unsettledAmount.toFixed(currency.decimals));
         }
     }
     const totalOrders = Number(summaryRow.total_orders || 0);
@@ -522,6 +613,7 @@ ${topItemSummary}
         totalUnitsSold: totalUnits,
         totalDiscounts,
         paymentBreakdown,
+        ...(daily ? { dailyBreakdown: [...days.values()] } : {}),
         topItems,
         narrative
     };
